@@ -1,0 +1,18 @@
+# Dados do usuário: conversas, perfil e backups nunca vão para o git
+data/
+*.db
+*.db-shm
+*.db-wal
+
+node_modules/
+dist/
+coverage/
+*.log
+
+.env
+.env.*
+
+# Voz (fase 2): ambiente Python e modelos baixados
+.venv/
+__pycache__/
+models/
