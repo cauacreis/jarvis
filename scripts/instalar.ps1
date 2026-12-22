@@ -1,19 +1,21 @@
 ﻿# Instala o JARVIS neste computador e baixa tudo o que ele precisa.
 # O JARVIS.cmd chama este script sozinho na primeira vez e depois de cada atualização
 # do código. Também dá para rodar direto.
-#   1. instala pelo winget o que faltar: Bun, Ollama e uv (o uv instala a voz)
-#   2. liga no Ollama o flash attention e o cache de contexto em 8 bits (vale para todo o Ollama)
-#   3. instala as dependências e monta a interface
-#   4. instala a voz: programas, voz sintetizada e reconhecimento de fala (cerca de 1,1 GB)
-#   5. cria o atalho JARVIS na área de trabalho
-# Opções: -SemVoz pula a voz; -SemAtalho não cria o atalho; -ManterOllama não mexe nas
-# variáveis do Ollama. As variáveis JARVIS_SEM_VOZ, JARVIS_SEM_ATALHO e JARVIS_MANTER_OLLAMA
+#   1. pergunta se o JARVIS vai para a área de trabalho, para a barra de tarefas ou para as duas
+#   2. instala pelo winget o que faltar: Bun, Ollama e uv (o uv instala a voz)
+#   3. liga no Ollama o flash attention e o cache de contexto em 8 bits (vale para todo o Ollama)
+#   4. instala as dependências e monta a interface
+#   5. instala a voz: programas, voz sintetizada e reconhecimento de fala (cerca de 1,1 GB)
+# Opções: -SemVoz pula a voz; -SemAtalho não pergunta nem cria atalhos; -ManterOllama não mexe
+# nas variáveis do Ollama. As variáveis JARVIS_SEM_VOZ, JARVIS_SEM_ATALHO e JARVIS_MANTER_OLLAMA
 # valendo 1 fazem o mesmo, inclusive quando o JARVIS.cmd chama o instalador.
 param([switch]$SemVoz, [switch]$SemAtalho, [switch]$ManterOllama, [switch]$DoLancador)
 
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'comum.ps1')
+. (Join-Path $PSScriptRoot 'atalhos.ps1')
+$dados = if ($env:JARVIS_DATA_DIR) { $env:JARVIS_DATA_DIR } else { Join-Path $raiz 'data' }
 
 if ($env:JARVIS_SEM_VOZ -eq '1') { $SemVoz = $true }
 if ($env:JARVIS_SEM_ATALHO -eq '1') { $SemAtalho = $true }
@@ -46,7 +48,66 @@ if ($DoLancador) {
   Write-Host 'Preparando o JARVIS neste computador. Na primeira vez leva alguns minutos; no fim ele abre sozinho.'
 }
 
-# 1. Programas
+function Read-SimNao([string]$pergunta, [bool]$padrao) {
+  $opcoes = if ($padrao) { 'S/n' } else { 's/N' }
+  while ($true) {
+    $resposta = "$(Read-Host "$pergunta ($opcoes)")".Trim().ToLowerInvariant()
+    if (-not $resposta) { return $padrao }
+    if ($resposta -in 's', 'sim') { return $true }
+    if ($resposta -in 'n', 'nao', 'não') { return $false }
+    Write-Host 'Responda S para sim ou N para não.'
+  }
+}
+
+# 1. Onde pôr o JARVIS. Vem antes de tudo, para o resto seguir sem precisar de ninguém.
+# Depois de uma atualização não pergunta de novo; rodando o instalador direto, pergunta.
+$escolhas = Read-Escolhas $dados
+# Quem pediu para não mexer no Ollama não é surpreendido por uma atualização.
+if ($DoLancador -and $escolhas -and $escolhas.manterOllama) { $ManterOllama = $true }
+if ($SemAtalho) {
+  # Nada a fazer.
+} elseif ([Console]::IsInputRedirected -or ($DoLancador -and $escolhas)) {
+  # O atalho que ainda existe acompanha a pasta; o que a pessoa apagou não volta.
+  foreach ($lugar in 'AreaDeTrabalho', 'MenuIniciar') {
+    if (Test-AtalhoJarvis $lugar) { New-AtalhoJarvis $lugar $raiz }
+  }
+} else {
+  Write-Passo 'Onde você quer o JARVIS? Aperte Enter para aceitar a letra maiúscula.'
+  $naArea = Read-SimNao 'Colocar na área de trabalho?' (-not $escolhas -or $escolhas.areaDeTrabalho)
+  $naBarra = Read-SimNao 'Colocar na barra de tarefas?' (-not $escolhas -or $escolhas.barraDeTarefas)
+  $avisarBarra = $false
+  if ($naArea) {
+    New-AtalhoJarvis 'AreaDeTrabalho' $raiz
+    Write-Host 'Pronto na área de trabalho.'
+  } else {
+    Remove-AtalhoJarvis 'AreaDeTrabalho'
+  }
+  if ($naBarra) {
+    # O Windows só fixa um programa que esteja no menu Iniciar.
+    New-AtalhoJarvis 'MenuIniciar' $raiz
+    Write-Host 'Pedindo ao Windows. Confirme no aviso que ele mostrar.'
+    switch (Request-FixarNaBarra $raiz) {
+      'fixado' { Write-Host 'Pronto na barra de tarefas.' }
+      'recusado' {
+        Write-Host 'Certo, fica fora da barra de tarefas.'
+        $naBarra = $false
+      }
+      default {
+        Write-Host 'Este Windows não deixa um programa se fixar sozinho. Quando o JARVIS abrir, eu mostro como fazer.'
+        $avisarBarra = $true
+      }
+    }
+  }
+  if (-not $naBarra) { Remove-AtalhoJarvis 'MenuIniciar' }
+  Save-Escolhas $dados ([pscustomobject]@{
+      areaDeTrabalho = $naArea
+      barraDeTarefas = $naBarra
+      avisarBarra    = $avisarBarra
+      manterOllama   = [bool]$ManterOllama
+    })
+}
+
+# 2. Programas
 Write-Passo 'Conferindo os programas que o JARVIS usa'
 Update-Caminho
 $programas = [ordered]@{
@@ -81,7 +142,7 @@ if ($faltam.Count -gt 0) {
 $bun = Find-Bun
 Write-Host "Bun $(& $bun --version)"
 
-# 2. Ollama
+# 3. Ollama
 # O Ollama precisa ouvir só esta máquina: com OLLAMA_HOST aberto, outra máquina da rede conversaria com ele.
 foreach ($escopo in 'User', 'Machine') {
   $hostOllama = [Environment]::GetEnvironmentVariable('OLLAMA_HOST', $escopo)
@@ -113,7 +174,7 @@ if ($ManterOllama) {
   }
 }
 
-# 3. Dependências e interface
+# 4. Dependências e interface
 Write-Passo 'Instalando as dependências e montando a interface'
 & (Join-Path $PSScriptRoot 'parar.ps1')
 Push-Location $raiz
@@ -128,7 +189,7 @@ try {
 # A marca diz ao JARVIS.cmd que esta versão do código já está instalada.
 Set-Content -LiteralPath (Join-Path $raiz 'node_modules\.jarvis-instalacao') -Value (Get-AssinaturaInstalacao $raiz) -Encoding ASCII
 
-# 4. Voz
+# 5. Voz
 if ($SemVoz) {
   Write-Passo 'Voz pulada. Dá para instalar depois, em Ajustes > Voz.'
 } else {
@@ -144,25 +205,10 @@ if ($SemVoz) {
   }
 }
 
-# 5. Atalho
-if (-not $SemAtalho) {
-  Write-Passo 'Criando o atalho JARVIS na área de trabalho'
-  $areaDeTrabalho = [Environment]::GetFolderPath('Desktop')
-  $shell = New-Object -ComObject WScript.Shell
-  $atalho = $shell.CreateShortcut((Join-Path $areaDeTrabalho 'JARVIS.lnk'))
-  $atalho.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $atalho.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $PSScriptRoot 'jarvis.ps1')`""
-  $atalho.WorkingDirectory = $raiz
-  $atalho.IconLocation = Join-Path $raiz 'public\icone.ico'
-  $atalho.Description = 'Abre o JARVIS'
-  $atalho.WindowStyle = 7
-  $atalho.Save()
-}
-
 if ($DoLancador) {
   Write-Passo 'Pronto. Abrindo o JARVIS.'
   Start-Sleep -Seconds 2
 } else {
-  Write-Passo 'Pronto. Abra o JARVIS pelo atalho na área de trabalho ou pelo JARVIS.cmd.'
+  Write-Passo 'Pronto. Para abrir, dê dois cliques no JARVIS.cmd ou use o atalho, se você criou um.'
 }
 exit 0

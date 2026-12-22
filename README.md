@@ -13,7 +13,8 @@ Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pe
 - Ao encerrar, escreve o documento de consenso: decisão, destino, caminhos descartados, riscos, próximas ações e perguntas em aberto. O documento sai em Markdown ou PDF.
 - Monta o seu perfil com uma conversa de apresentação e com observações sobre o seu jeito de pensar. Cada observação só vale depois que você aprova.
 - Guarda suas avaliações e correções das respostas para o ajuste fino da fase 5.
-- Busca em todas as conversas (Ctrl K), sem ligar para acentos, e faz cópia de segurança e restauração.
+- Busca em todas as conversas (Ctrl K), sem ligar para acentos.
+- Exporta e importa conversas entre computadores, e faz cópia de segurança e restauração.
 - Conversa por voz: o botão Ligar abre uma ligação na sessão, com reconhecimento e voz rodando neste computador. Tudo o que foi dito fica salvo na conversa.
 - Lê as peças do computador e mede a velocidade de cada modelo instalado para recomendar o melhor que roda bem nele.
 - Atende pelo nome que você escolher; o padrão é JARVIS.
@@ -24,14 +25,14 @@ Dê dois cliques no `JARVIS.cmd`, na pasta do JARVIS. Na primeira vez, ele abre 
 
 Funciona no Windows 10 e 11. Precisa de internet só na instalação. O que ele faz:
 
+- Pergunta se você quer o JARVIS na área de trabalho, na barra de tarefas ou nas duas. Na barra, o próprio Windows pede a sua confirmação. Num Windows mais antigo, que não aceita esse pedido, o JARVIS mostra como fixar com um clique direito.
 - Instala pelo winget o que faltar: o Bun, que roda o JARVIS, o Ollama, que roda o modelo, e o uv, que instala a voz. Sem o winget, ele diz onde baixar cada um.
 - Liga no Ollama o flash attention e o cache de contexto em 8 bits, com as variáveis de usuário `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0`, e reinicia o Ollama. Isso vale para todo uso do Ollama neste usuário, não só para o JARVIS.
 - Avisa se o Ollama estiver aberto para a rede (`OLLAMA_HOST`).
 - Instala as dependências e monta a interface.
 - Instala a voz, que ocupa cerca de 1,1 GB: os pacotes Python, a voz Kokoro e o reconhecimento Whisper. Com placa NVIDIA, baixa também os pacotes da placa e o Whisper turbo (1,5 GB). Se a voz falhar, o resto funciona, e dá para tentar de novo em Ajustes > Voz.
-- Cria o atalho JARVIS na área de trabalho.
 
-Depois de atualizar o código, o `JARVIS.cmd` percebe a mudança e instala de novo só o que precisa.
+Depois de atualizar o código, o `JARVIS.cmd` percebe a mudança e instala de novo só o que precisa, sem repetir a pergunta. Para mudar de ideia sobre os atalhos, rode o instalador direto.
 
 O modelo de linguagem fica para a primeira tela do JARVIS, porque a escolha é sua: ele olha a placa de vídeo e a memória, propõe o modelo da tabela, baixa com progresso e mede quanto de conversa cabe na placa. Em Ajustes, o teste de velocidade mede cada modelo instalado.
 
@@ -41,7 +42,7 @@ Para ver a instalação passo a passo, ou escolher o que ela faz, rode o instala
 powershell -ExecutionPolicy Bypass -File scripts\instalar.ps1
 ```
 
-As opções `-SemVoz`, `-SemAtalho` e `-ManterOllama` pulam a voz, o atalho e o ajuste do Ollama.
+As opções `-SemVoz`, `-SemAtalho` e `-ManterOllama` pulam a voz, a pergunta dos atalhos e o ajuste do Ollama. Quem usa `-ManterOllama` e responde à pergunta não tem o Ollama ajustado nas atualizações seguintes; para ajustar, rode o instalador direto, sem essa opção.
 
 ## Usar
 
@@ -53,7 +54,12 @@ As opções `-SemVoz`, `-SemAtalho` e `-ManterOllama` pulam a voz, o atalho e o 
 
 Tudo fica em `data/`, fora do git: um banco SQLite com conversas, dossiês, documentos e perfil.
 
-Em Ajustes, "Cópia de segurança" baixa tudo num arquivo só, e "Restaurar" volta a partir dele. Antes de restaurar, o JARVIS guarda a versão atual. É assim que as conversas passam de uma máquina para outra.
+Para levar conversas de um computador para outro, em Ajustes:
+
+- **Exportar conversas** baixa um arquivo `.json` com todas as conversas, os dossiês e os documentos de consenso. Para uma conversa só, use "Exportar conversa" no menu dela.
+- **Importar conversas** junta as conversas do arquivo às que já estão ali. Nada é apagado: conversa repetida fica de fora, e uma que mudou nos dois lados entra como cópia, com "(importada)" no título.
+
+O perfil e os ajustes não vão nesse arquivo. Para levar tudo, use "Cópia de segurança", que baixa tudo num arquivo só, e "Restaurar", que troca tudo pelo conteúdo dele. Antes de restaurar, o JARVIS guarda a versão atual.
 
 ## Privacidade e segurança
 

@@ -69,14 +69,15 @@ Os comandos estão no `README.md` e no `CLAUDE.md`.
 
 Verificado no notebook, com o `qwen3:1.7b`:
 
-- 103 testes passando (`bun test`), além da checagem de tipos e do lint. Cobrem:
+- 108 testes passando (`bun test`), além da checagem de tipos e do lint. Cobrem:
   - a segurança: Host, Origin, JSON, CSP, id fora de formato e caminho para fora da pasta;
   - a fusão do dossiê: o que a pessoa fixou, editou ou apagou não volta;
   - a janela de contexto, a tabela de placas e a leitura do `nvidia-smi`;
   - a limpeza do Markdown;
   - o servidor inteiro contra um Ollama falso: stream, parar, refazer, editar, avaliar, dossiê, perfil, encerrar, exportar, busca sem acento, backup e restauração, e o Ollama caindo antes e no meio de uma resposta;
   - o teste da máquina: a leitura das peças no Windows e no `nvidia-smi`, a nota de velocidade e a recomendação;
-  - a voz: texto para fala, o protocolo com o serviço de voz, as rotas, a recusa da ligação sem a origem certa e a ligação inteira com uma voz falsa (turno normal, falar por cima, barulho, fala emendada e eco).
+  - a voz: texto para fala, o protocolo com o serviço de voz, as rotas, a recusa da ligação sem a origem certa e a ligação inteira com uma voz falsa (turno normal, falar por cima, barulho, fala emendada e eco);
+  - exportar e importar conversas num segundo JARVIS vazio: falas, avaliações, dossiê e documento iguais, sem duplicar ao importar de novo, cópia quando a conversa mudou nos dois lados e arquivo errado recusado sem gravar nada.
 - Percorrido no navegador:
   - primeiro uso;
   - conversa em stream;
@@ -98,6 +99,7 @@ Verificado no notebook, com o `qwen3:1.7b`:
   - a transcrição voltou exata;
   - do fim da fala até a voz começar: de 6,5 a 7 s neste notebook. São 3 s para perceber o fim e transcrever, 1 s até a primeira palavra do modelo e 3 s para sintetizar a primeira frase;
   - falar por cima pausou a voz na hora, a síntese esperou e ficou salvo só o trecho que foi ouvido.
+- O instalador rodou de verdade no notebook em 22/12/2026, com as duas perguntas respondidas pelo usuário: atalho na área de trabalho e JARVIS fixado na barra de tarefas (Windows 11, build 26200). O pedido de fixar só é aceito depois que o atalho do menu Iniciar entra na lista de aplicativos do Windows, uns 3 s depois de criado; por isso o instalador espera. O caminho para Windows mais antigo, com o clique direito, só foi testado simulado.
 - A aba de rede mostrou só requisições para 127.0.0.1.
 - `scripts\jarvis.ps1`, `JARVIS.cmd` e `scripts\parar.ps1` foram rodados de verdade, numa porta de teste, a partir desta pasta, que tem acento no caminho.
 
@@ -105,7 +107,7 @@ Não verificado no notebook:
 
 - A qualidade das respostas. O modelo pequeno se repete, elogia e inventa metas ("50 restaurantes, 30%"). É limite do modelo, não do método, mas só o modelo grande confirma isso.
 - A escolha do modelo numa placa NVIDIA de verdade e o ajuste que reduz o contexto até o modelo caber na placa. O código e os testes cobrem, mas nunca rodou com uma GPU.
-- O `scripts\instalar.ps1`. A sintaxe foi conferida no PowerShell 5.1, mas o script não foi rodado, porque muda variáveis do Ollama que valem para o computador inteiro.
+- O `scripts\instalar.ps1`. Rodou inteiro numa cópia limpa da pasta, em 2 minutos, com a voz baixada do zero, mas sem o ajuste do Ollama e sem o atalho, que mudariam o notebook. O winget instalando o Bun, o Ollama e o uv nunca rodou, porque os três já estavam aqui; só foi conferido que ele acha os pacotes.
 - O PDF do documento usa a impressão do navegador. O estilo de impressão existe, mas a janela de impressão não foi aberta no teste.
 - A ligação com microfone e voz de verdade, numa sala com eco. O cancelamento de eco é o do navegador; se ele falhar, o modo Aperte para falar resolve.
 - A voz numa placa NVIDIA. A instalação põe os pacotes da GPU e baixa também o Whisper turbo, mas isso nunca rodou.
@@ -125,8 +127,8 @@ Limites conhecidos:
 1. Instale o driver NVIDIA recente e o Git (`winget install Git.Git`). O resto, o `JARVIS.cmd` instala.
 2. Clone o repositório na pasta Documentos: `git clone https://github.com/cauacreis/jarvis.git "JARVIS 2.0"`.
 3. Para ter as skills de design, copie a pasta `.gemini\config` do notebook e ligue a unslop: `New-Item -ItemType Junction -Path "$HOME\.claude\skills\unslop" -Target "$HOME\.gemini\config\skills\unslop"`.
-4. Para levar as conversas feitas no notebook, use o backup em Ajustes no notebook e a restauração em Ajustes na máquina nova. A pasta `data/` não vai pelo git.
-5. Dê dois cliques no `JARVIS.cmd`. Na primeira vez ele instala pelo winget o Bun, o Ollama e o uv, liga o flash attention e o cache de contexto em 8 bits no Ollama, instala as dependências, monta a interface, instala a voz (com a placa NVIDIA, os pacotes da GPU e o Whisper turbo) e cria o atalho JARVIS. Depois abre o JARVIS.
+4. Para levar só as conversas feitas no notebook, use Exportar conversas em Ajustes no notebook e Importar conversas na máquina nova; elas se juntam às que já houver lá. Para levar também o perfil e os ajustes, use a cópia de segurança e a restauração, que troca tudo. A pasta `data/` não vai pelo git.
+5. Dê dois cliques no `JARVIS.cmd`. Na primeira vez ele pergunta se vai para a área de trabalho, para a barra de tarefas ou para as duas, e então instala pelo winget o Bun, o Ollama e o uv, liga o flash attention e o cache de contexto em 8 bits no Ollama, instala as dependências, monta a interface e instala a voz (com a placa NVIDIA, os pacotes da GPU e o Whisper turbo). Depois abre o JARVIS.
 6. Abra o JARVIS. O primeiro uso lê as peças, propõe o modelo da tabela, baixa e ajusta o contexto até o modelo caber na placa. Depois, rode o teste de velocidade em Ajustes > Trocar de modelo para confirmar a escolha.
 7. Valide o que o notebook não consegue validar:
    - a qualidade das respostas em português, comparando o Qwen3.8-27B com o Gemma 4 em cinco cenários reais;

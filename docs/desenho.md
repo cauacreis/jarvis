@@ -95,8 +95,10 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - Avaliar respostas (boa ou ruim) e escrever como deveria ter sido: é a matéria-prima do ajuste fino
 - Primeiro uso guiado: detecta a placa, baixa o modelo com progresso, faz o ajuste do motor e começa pela conversa de apresentação
 - Atalhos de teclado, tema claro e escuro, backup e restauração
+- Exportar e importar conversas entre um computador e outro: a importação junta, nunca apaga; repetida fica de fora, e a que mudou nos dois lados entra como cópia
 - Abre em janela própria pelo atalho JARVIS, sem cara de navegador
 - Instala com dois cliques no `JARVIS.cmd`: na primeira vez, e depois de cada atualização do código, instala o que faltar (Bun, Ollama, uv, dependências, interface e voz) numa janela que mostra cada passo, e então abre
+- Pergunta na instalação se vai para a área de trabalho, para a barra de tarefas ou para as duas. O ícone da barra é um só: a janela aberta e o atalho têm a mesma identidade
 - O nome do assistente é seu: JARVIS por padrão, trocado no primeiro uso ou em Ajustes
 
 **Fase 2: voz, construída no notebook em 21/12/2026**

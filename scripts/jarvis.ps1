@@ -7,6 +7,7 @@ param([switch]$SoServidor)
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'comum.ps1')
+. (Join-Path $PSScriptRoot 'atalhos.ps1')
 $porta = if ($env:JARVIS_PORT) { $env:JARVIS_PORT } else { '7700' }
 $endereco = "http://127.0.0.1:$porta"
 $dados = if ($env:JARVIS_DATA_DIR) { $env:JARVIS_DATA_DIR } else { Join-Path $raiz 'data' }
@@ -77,8 +78,22 @@ $edge = @(
   (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
   (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe')
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($edge) {
-  Start-Process -FilePath $edge -ArgumentList "--app=$endereco"
-} else {
+if (-not $edge) {
   Start-Process $endereco
+  exit 0
 }
+Start-Process -FilePath $edge -ArgumentList "--app=$endereco"
+
+# 4. Barra de tarefas. O JARVIS já abriu: daqui para a frente, um erro não atrapalha ninguém.
+try {
+  $nome = (Invoke-RestMethod -Uri "$endereco/api/settings" -TimeoutSec 5).assistantName
+  $identificada = Set-IdentidadeDaJanela $raiz @('JARVIS', $nome)
+  $escolhas = Read-Escolhas $dados
+  if ($identificada -and $escolhas -and $escolhas.avisarBarra) {
+    $escolhas.avisarBarra = $false
+    Save-Escolhas $dados $escolhas
+    $aviso = 'Para deixar o JARVIS na barra de tarefas, clique com o botão direito no ícone dele, lá embaixo, e escolha "Fixar na barra de tarefas".'
+    # 64 é o ícone de informação; 262144 mantém o aviso na frente da janela do JARVIS.
+    (New-Object -ComObject WScript.Shell).Popup($aviso, 0, 'JARVIS', 64 + 262144) | Out-Null
+  }
+} catch {}
