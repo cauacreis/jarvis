@@ -37,6 +37,17 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
   patch: <T>(path: string, body: unknown) => request<T>('PATCH', path, body),
   delete: <T>(path: string) => request<T>('DELETE', path),
+  /** Manda um texto que já é JSON, como um arquivo escolhido, sem ler e escrever de novo. */
+  async postRaw<T>(path: string, rawJson: string): Promise<T> {
+    let res: Response
+    try {
+      res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: rawJson })
+    } catch {
+      throw new ApiError(OFFLINE, 0)
+    }
+    if (!res.ok) throw await failure(res)
+    return (await res.json()) as T
+  },
   async upload<T>(path: string, file: Blob): Promise<T> {
     let res: Response
     try {

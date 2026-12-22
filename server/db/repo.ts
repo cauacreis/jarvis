@@ -4,6 +4,7 @@ import {
   type ConsensusDocument,
   type Depth,
   type Dossier,
+  type ExportedSession,
   type Message,
   type MessageVia,
   type Phase,
@@ -116,6 +117,15 @@ function toMessage(r: Row): Message {
   }
 }
 
+function toDocument(r: Row): ConsensusDocument {
+  return {
+    id: r.id as string,
+    sessionId: r.session_id as string,
+    content: r.content as string,
+    createdAt: r.created_at as string,
+  }
+}
+
 function toProfileItem(r: Row): ProfileItem {
   return {
     id: r.id as string,
@@ -199,6 +209,57 @@ export class Repo {
       )
       .all(like) as Row[]
     return rows.map(toSession)
+  }
+
+  /** Todas as sessões, da mais antiga para a mais nova, sem o limite da lista da tela. */
+  listAllSessions(): SessionRow[] {
+    return (this.db.query(`SELECT ${SESSION_COLUMNS} FROM sessions s ORDER BY s.created_at`).all() as Row[]).map(toSession)
+  }
+
+  sessionIdsWithMessageCount(count: number): string[] {
+    const rows = this.db
+      .query('SELECT s.id FROM sessions s WHERE (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) = ?')
+      .all(count) as { id: string }[]
+    return rows.map((r) => r.id)
+  }
+
+  /** Grava uma conversa vinda de um arquivo exportado, com as falas na mesma numeração. */
+  insertExportedSession(s: ExportedSession, id: string, title: string) {
+    this.db
+      .query(
+        `INSERT INTO sessions (id, kind, title, title_locked, status, phase, profile_seq, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, s.kind, title, s.titleLocked ? 1 : 0, s.status, s.phase, s.profileSeq, s.createdAt, s.updatedAt)
+    const message = this.db.query(
+      `INSERT INTO messages (id, session_id, seq, role, content, thinking, depth, action, model,
+         prompt_tokens, output_tokens, duration_ms, interrupted, rating, correction, via, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    for (const m of s.messages) {
+      message.run(
+        newId(),
+        id,
+        m.seq,
+        m.role,
+        m.content,
+        m.thinking,
+        m.depth,
+        m.action,
+        m.model,
+        m.promptTokens,
+        m.outputTokens,
+        m.durationMs,
+        m.interrupted ? 1 : 0,
+        m.rating,
+        m.correction,
+        m.via,
+        m.createdAt,
+      )
+    }
+    this.saveDossier(id, s.dossier, s.dossierThroughSeq)
+    const document = this.db.query("INSERT INTO documents (id, session_id, kind, content, created_at) VALUES (?, ?, 'consenso', ?, ?)")
+    for (const d of s.documents) document.run(newId(), id, d.content, d.createdAt)
   }
 
   getSession(id: string): SessionRow | null {
@@ -432,13 +493,14 @@ export class Repo {
         "SELECT id, session_id, content, created_at FROM documents WHERE session_id = ? AND kind = 'consenso' ORDER BY created_at DESC LIMIT 1",
       )
       .get(sessionId) as Row | null
-    if (!row) return null
-    return {
-      id: row.id as string,
-      sessionId: row.session_id as string,
-      content: row.content as string,
-      createdAt: row.created_at as string,
-    }
+    return row ? toDocument(row) : null
+  }
+
+  listDocuments(sessionId: string): ConsensusDocument[] {
+    const rows = this.db
+      .query("SELECT id, session_id, content, created_at FROM documents WHERE session_id = ? AND kind = 'consenso' ORDER BY created_at")
+      .all(sessionId) as Row[]
+    return rows.map(toDocument)
   }
 
   insertDocument(sessionId: string, content: string): ConsensusDocument {

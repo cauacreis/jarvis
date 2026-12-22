@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Archive, ArchiveRestore, ArrowDown, CircleAlert, Download, Menu, PanelRight, Phone, Trash2 } from 'lucide-vue-next'
+import { Archive, ArchiveRestore, ArrowDown, CircleAlert, Download, FileText, Menu, PanelRight, Phone, Trash2 } from 'lucide-vue-next'
 import CallPanel from '@/components/CallPanel.vue'
 import { call, endCall, startCall } from '@/call'
 import type { Depth, QuickAction } from '@shared/types'
@@ -217,8 +217,16 @@ async function saveTitle() {
 const menu = computed<MenuItem[]>(() => {
   const items: MenuItem[] = [
     {
-      label: 'Exportar em Markdown',
+      // Arquivo que outro JARVIS importa, em Ajustes.
+      label: 'Exportar conversa',
       icon: Download,
+      run: () => {
+        window.location.href = `/api/export?session=${props.id}`
+      },
+    },
+    {
+      label: 'Exportar em Markdown',
+      icon: FileText,
       run: () => {
         window.location.href = `/api/sessions/${props.id}/export`
       },

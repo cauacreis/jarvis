@@ -2,7 +2,20 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Dossier, HardwareInfo, Message, ProfileData, Session, SessionDetail, Settings, SpeedReport, SpeedResult, StatusInfo } from '../shared/types'
+import type {
+  ConversationsFile,
+  Dossier,
+  HardwareInfo,
+  ImportResult,
+  Message,
+  ProfileData,
+  Session,
+  SessionDetail,
+  Settings,
+  SpeedReport,
+  SpeedResult,
+  StatusInfo,
+} from '../shared/types'
 import { createApp, type App } from '../server/app'
 import { loadConfig } from '../server/config'
 import { DOSSIER_REPLY, FAKE_MODEL, startFakeOllama, type FakeOllama } from './fake-ollama'
@@ -467,6 +480,140 @@ describe('dados', () => {
     )
     expect(res.status).toBe(400)
     expect((await json<Session[]>('GET', '/api/sessions')).length).toBeGreaterThan(0)
+  })
+})
+
+describe('exportar e importar conversas', () => {
+  // Um segundo JARVIS, vazio, como o de outro computador.
+  const OTHER_PORT = 7797
+  const OTHER = `http://127.0.0.1:${OTHER_PORT}`
+  let other: App
+  let otherDir: string
+
+  beforeAll(() => {
+    otherDir = mkdtempSync(join(tmpdir(), 'jarvis-outro-'))
+    const config = loadConfig({
+      JARVIS_PORT: String(OTHER_PORT),
+      JARVIS_DATA_DIR: otherDir,
+      OLLAMA_URL: fake.url,
+      JARVIS_VOZ_DIR: join(otherDir, 'voz-vazia'),
+    })
+    other = createApp(config, () => {})
+  })
+
+  afterAll(() => {
+    other.close()
+    rmSync(otherDir, { recursive: true, force: true })
+  })
+
+  function inOther(method: string, path: string, body?: string, headers: Record<string, string> = {}) {
+    return fetchApp(
+      other,
+      new Request(OTHER + path, {
+        method,
+        headers: {
+          host: `127.0.0.1:${OTHER_PORT}`,
+          origin: OTHER,
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...headers,
+        },
+        body,
+      }),
+    )
+  }
+
+  async function otherJson<T>(path: string): Promise<T> {
+    return (await (await inOther('GET', path)).json()) as T
+  }
+
+  async function importInOther(file: unknown): Promise<ImportResult> {
+    const res = await inOther('POST', '/api/import', JSON.stringify(file))
+    if (!res.ok) throw new Error(`importar -> ${res.status} ${await res.text()}`)
+    return (await res.json()) as ImportResult
+  }
+
+  const message = (seq: number, role = 'user', content = 'Uma ideia') => ({ seq, role, content, createdAt: '2026-12-21T10:00:00.000Z' })
+  const session = (messages: unknown[]) => ({
+    id: Bun.randomUUIDv7(),
+    kind: 'ideia',
+    status: 'ativa',
+    createdAt: '2026-12-21T10:00:00.000Z',
+    messages,
+  })
+
+  test('leva as conversas para outro JARVIS sem perder nada', async () => {
+    const res = await request('GET', '/api/export')
+    expect(res.headers.get('content-disposition')).toMatch(/conversas-jarvis-\d{4}-\d{2}-\d{2}\.json/)
+    const file = (await res.json()) as ConversationsFile
+    expect(file.format).toBe('jarvis-conversas')
+    const here = (await json<Session[]>('GET', '/api/sessions')).filter((s) => s.messageCount > 0)
+    expect(here.length).toBeGreaterThan(0)
+    expect(file.sessions.map((s) => s.id).sort()).toEqual(here.map((s) => s.id).sort())
+    // Avaliação, correção e documento de consenso vão junto.
+    expect(file.sessions.some((s) => s.messages.some((m) => m.correction))).toBe(true)
+    expect(file.sessions.some((s) => s.documents.length > 0)).toBe(true)
+
+    expect(await importInOther(file)).toEqual({ imported: here.length, copies: 0, skipped: 0 })
+    const withoutIds = (m: Message) => ({ ...m, id: '', sessionId: '' })
+    for (const s of here) {
+      const mine = await json<SessionDetail>('GET', `/api/sessions/${s.id}`)
+      const theirs = await otherJson<SessionDetail>(`/api/sessions/${s.id}`)
+      expect(theirs.messages.map(withoutIds)).toEqual(mine.messages.map(withoutIds))
+      expect(theirs.dossier).toEqual(mine.dossier)
+      expect(theirs.document?.content).toEqual(mine.document?.content)
+      const { title, status, phase, createdAt, updatedAt, kind } = mine.session
+      expect(theirs.session).toMatchObject({ title, status, phase, createdAt, updatedAt, kind })
+    }
+
+    // De novo, o mesmo arquivo: nada entra duas vezes.
+    expect(await importInOther(file)).toEqual({ imported: 0, copies: 0, skipped: here.length })
+  })
+
+  test('conversa que mudou entra como cópia, e a que já estava fica igual', async () => {
+    const source = (await json<Session[]>('GET', '/api/sessions')).find((s) => s.messageCount > 1) as Session
+    const res = await request('GET', `/api/export?session=${source.id}`)
+    expect(res.headers.get('content-disposition')).toContain('conversa-')
+    const file = (await res.json()) as ConversationsFile
+    expect(file.sessions).toHaveLength(1)
+    const changed = structuredClone(file)
+    const last = changed.sessions[0]?.messages.at(-1)
+    if (!last) throw new Error('a conversa exportada veio sem falas')
+    last.content += ' E mais uma coisa.'
+
+    expect(await importInOther(changed)).toEqual({ imported: 0, copies: 1, skipped: 0 })
+    const copy = (await otherJson<Session[]>('/api/sessions')).find((s) => s.title.endsWith('(importada)'))
+    expect(copy?.id).toBeDefined()
+    expect(copy?.id).not.toBe(source.id)
+    const kept = await otherJson<SessionDetail>(`/api/sessions/${source.id}`)
+    expect(kept.messages.at(-1)?.content.endsWith('E mais uma coisa.')).toBe(false)
+    // A cópia já está lá: importar de novo não cria outra.
+    expect(await importInOther(changed)).toEqual({ imported: 0, copies: 0, skipped: 1 })
+  })
+
+  test('recusa arquivo errado sem gravar nada', async () => {
+    const before = (await otherJson<Session[]>('/api/sessions')).length
+    const cases: [unknown, string][] = [
+      [{ format: 'outra-coisa', version: 1, sessions: [] }, 'não é uma exportação'],
+      [{ format: 'jarvis-conversas', version: 2, sessions: [] }, 'JARVIS mais novo'],
+      [{ format: 'jarvis-conversas', version: 1, sessions: [session([message(1, 'sistema')])] }, 'conversa 1, fala 1, campo role'],
+      // A primeira conversa está certa, a segunda não: nenhuma das duas entra.
+      [{ format: 'jarvis-conversas', version: 1, sessions: [session([message(1)]), session([message(2), message(1)])] }, 'conversa 2, as falas estão fora de ordem'],
+    ]
+    for (const [file, reason] of cases) {
+      const res = await inOther('POST', '/api/import', JSON.stringify(file))
+      expect(res.status).toBe(400)
+      expect(((await res.json()) as { error: string }).error).toContain(reason)
+    }
+    const broken = await inOther('POST', '/api/import', '{"format": "jarvis-con')
+    expect(broken.status).toBe(400)
+    expect(((await broken.json()) as { error: string }).error).toBe('Este arquivo não é uma exportação de conversas do JARVIS.')
+    expect((await inOther('POST', '/api/import', '{}', { 'content-type': 'text/plain' })).status).toBe(415)
+    expect((await inOther('POST', '/api/import', '{}', { origin: 'http://evil.example' })).status).toBe(403)
+    expect((await otherJson<Session[]>('/api/sessions')).length).toBe(before)
+  })
+
+  test('exportar uma conversa que não existe dá 404', async () => {
+    expect((await request('GET', `/api/export?session=${Bun.randomUUIDv7()}`)).status).toBe(404)
   })
 })
 

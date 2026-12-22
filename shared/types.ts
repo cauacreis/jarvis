@@ -396,3 +396,60 @@ export const LIMITS = {
 } as const
 
 export const DEFAULT_ASSISTANT_NAME = 'JARVIS'
+
+// Exportar e importar conversas: outro JARVIS junta estas conversas às dele, sem
+// apagar nada. Diferente da cópia de segurança, que troca tudo.
+
+export const CONVERSATIONS_FORMAT = 'jarvis-conversas'
+export const CONVERSATIONS_VERSION = 1
+
+export interface ExportedMessage {
+  seq: number
+  role: Message['role']
+  content: string
+  thinking: string | null
+  depth: Depth | null
+  action: QuickAction | null
+  model: string | null
+  promptTokens: number | null
+  outputTokens: number | null
+  durationMs: number | null
+  interrupted: boolean
+  via: MessageVia
+  rating: Message['rating']
+  correction: string | null
+  createdAt: string
+}
+
+export interface ExportedSession {
+  id: string
+  kind: SessionKind
+  title: string
+  titleLocked: boolean
+  status: SessionStatus
+  phase: Phase
+  /** Até que fala o perfil já leu: a importação não propõe de novo o que já foi proposto. */
+  profileSeq: number
+  createdAt: string
+  updatedAt: string
+  messages: ExportedMessage[]
+  dossier: Dossier
+  dossierThroughSeq: number
+  documents: { content: string; createdAt: string }[]
+}
+
+export interface ConversationsFile {
+  format: typeof CONVERSATIONS_FORMAT
+  version: typeof CONVERSATIONS_VERSION
+  exportedAt: string
+  sessions: ExportedSession[]
+}
+
+export interface ImportResult {
+  /** Conversas que não existiam aqui. */
+  imported: number
+  /** Já existiam aqui com outro conteúdo: entraram como cópia, e a daqui ficou como estava. */
+  copies: number
+  /** Iguais a uma conversa daqui, ou vazias: ficaram de fora. */
+  skipped: number
+}

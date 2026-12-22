@@ -33,6 +33,7 @@ import {
 import type { Config } from './config'
 import { backupTo, openDatabase, validateBackupFile } from './db/database'
 import { publicSession, Repo, type SessionRow } from './db/repo'
+import { exportConversations, IMPORT_LIMIT_BYTES, importConversations, NOT_AN_EXPORT, parseConversationsFile } from './db/transfer'
 import { EventBus } from './events'
 import {
   boolean,
@@ -726,6 +727,36 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     }
     events.emit({ type: 'restored' })
     return json({ ok: true })
+  })
+
+  // Conversas para outro JARVIS: ?session=<id> exporta uma; sem ele, todas.
+  router.get('/api/export', (_req, _params, url) => {
+    const sessionId = url.searchParams.get('session')
+    const session = sessionId ? requireSession(sessionId) : undefined
+    const file = exportConversations(repo, session)
+    const stamp = formatDate().split('/').reverse().join('-')
+    const name = session ? `conversa-${slugify(session.title || 'sem-titulo')}.json` : `conversas-jarvis-${stamp}.json`
+    return new Response(JSON.stringify(file, null, 2), {
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'content-disposition': attachment(name),
+        'cache-control': 'no-store',
+      },
+    })
+  })
+
+  router.post('/api/import', async (req) => {
+    let body: Record<string, unknown>
+    try {
+      body = await readJson(req, IMPORT_LIMIT_BYTES)
+    } catch (error) {
+      // JSON quebrado: para quem escolheu o arquivo, é só um arquivo errado.
+      if (error instanceof HttpError && error.status === 400) throw new HttpError(400, NOT_AN_EXPORT)
+      throw error
+    }
+    const result = importConversations(repo, parseConversationsFile(body))
+    if (result.imported || result.copies) events.emit({ type: 'sessions' })
+    return json(result)
   })
 
   router.get('/api/dataset', () => {

@@ -137,7 +137,7 @@ function stepClass(step: number) {
           </div>
           <form v-if="current === 3 && !finished" class="mt-4 flex flex-col gap-4 pl-10" @submit.prevent="finish">
             <div>
-              <label for="nome-inicio" class="text-[13px] text-fg-2">Seu nome</label>
+              <label for="nome-inicio" class="block text-[13px] text-fg-2">Seu nome</label>
               <input
                 id="nome-inicio"
                 v-model="name"
@@ -148,7 +148,7 @@ function stepClass(step: number) {
               />
             </div>
             <div>
-              <label for="assistente-inicio" class="text-[13px] text-fg-2">Nome do assistente</label>
+              <label for="assistente-inicio" class="block text-[13px] text-fg-2">Nome do assistente</label>
               <input
                 id="assistente-inicio"
                 v-model="assistant"

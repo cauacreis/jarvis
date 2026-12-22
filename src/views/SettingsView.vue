@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Download, LoaderCircle, Menu, Upload } from 'lucide-vue-next'
-import { CONTEXT_SIZES, type TuneResult } from '@shared/types'
+import { CONTEXT_SIZES, type ImportResult, type TuneResult } from '@shared/types'
 import { api } from '@/api'
 import ModelSetup from '@/components/ModelSetup.vue'
 import VoiceSettings from '@/components/VoiceSettings.vue'
-import { assistantName, loadStatus, saveSettings, store } from '@/store'
+import { assistantName, loadSessions, loadStatus, saveSettings, store } from '@/store'
 import { confirmDialog, contextWords, decimalText, fullDate, gigabytes, toast, toastError, ui } from '@/ui'
 
 const THEMES = [
@@ -23,6 +23,10 @@ const currentSpeed = computed(() => {
 const changingModel = ref(false)
 const measuring = ref(false)
 const restoring = ref(false)
+const importing = ref(false)
+const importInput = ref<HTMLInputElement | null>(null)
+/** O mesmo limite do servidor. */
+const IMPORT_LIMIT_BYTES = 100 * 1024 * 1024
 const nameDraft = ref(settings.value?.userName ?? '')
 const assistantDraft = ref(settings.value?.assistantName ?? '')
 const theme = ref(readTheme())
@@ -107,6 +111,39 @@ async function saveAssistantName() {
 
 function blur(event: Event) {
   ;(event.target as HTMLInputElement).blur()
+}
+
+function importSummary(result: ImportResult): string {
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  const added = result.imported + result.copies
+  if (!added) return result.skipped ? 'Nada novo: as conversas do arquivo já estavam aqui' : 'O arquivo não tinha conversas'
+  let text = plural(added, 'conversa importada', 'conversas importadas')
+  // Cópia: já existia aqui com outro conteúdo, e a daqui ficou como estava.
+  if (result.copies === added) text += ' como cópia, porque a daqui é diferente'
+  else if (result.copies) text += `, ${result.copies} como cópia porque a daqui é diferente`
+  if (result.skipped) text += `. ${plural(result.skipped, 'já estava aqui', 'já estavam aqui')}`
+  return text
+}
+
+async function importFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > IMPORT_LIMIT_BYTES) {
+    toast('Este arquivo é grande demais para importar', 'erro')
+    return
+  }
+  importing.value = true
+  try {
+    const result = await api.postRaw<ImportResult>('/api/import', await file.text())
+    await loadSessions()
+    toast(importSummary(result))
+  } catch (error) {
+    toastError(error)
+  } finally {
+    importing.value = false
+  }
 }
 
 async function restore(event: Event) {
@@ -224,7 +261,7 @@ async function restore(event: Event) {
           </div>
           <div class="flex flex-col gap-4">
             <div>
-              <label for="nome-ajustes" class="text-[13px] text-fg-2">Seu nome</label>
+              <label for="nome-ajustes" class="block text-[13px] text-fg-2">Seu nome</label>
               <input
                 id="nome-ajustes"
                 v-model="nameDraft"
@@ -237,7 +274,7 @@ async function restore(event: Event) {
               />
             </div>
             <div>
-              <label for="assistente-ajustes" class="text-[13px] text-fg-2">Nome do assistente</label>
+              <label for="assistente-ajustes" class="block text-[13px] text-fg-2">Nome do assistente</label>
               <input
                 id="assistente-ajustes"
                 v-model="assistantDraft"
@@ -259,6 +296,32 @@ async function restore(event: Event) {
             <p class="mt-1 text-[13px] leading-5 text-fg-3">Tudo fica na pasta data, neste computador.</p>
           </div>
           <div class="flex flex-col gap-6">
+            <div class="flex flex-wrap items-center gap-4">
+              <div class="min-w-[220px] flex-1">
+                <p class="text-[14px]">Exportar conversas</p>
+                <p class="mt-0.5 text-[13px] leading-5 text-fg-3">
+                  Todas as conversas, com dossiês e documentos, num arquivo que outro JARVIS importa.
+                </p>
+              </div>
+              <a class="btn btn-secondary btn-sm" href="/api/export" download>
+                <Download :size="16" :stroke-width="1.5" />
+                Baixar
+              </a>
+            </div>
+            <div class="flex flex-wrap items-center gap-4">
+              <div class="min-w-[220px] flex-1">
+                <p class="text-[14px]">Importar conversas</p>
+                <p class="mt-0.5 text-[13px] leading-5 text-fg-3">
+                  Junta as conversas de um arquivo exportado às que já estão aqui. Nada daqui é apagado.
+                </p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="importing" @click="importInput?.click()">
+                <LoaderCircle v-if="importing" :size="16" :stroke-width="1.5" class="animate-spin" />
+                <Upload v-else :size="16" :stroke-width="1.5" />
+                Escolher arquivo
+              </button>
+              <input ref="importInput" type="file" accept=".json,application/json" class="hidden" @change="importFile" />
+            </div>
             <div class="flex flex-wrap items-center gap-4">
               <div class="min-w-[220px] flex-1">
                 <p class="text-[14px]">Cópia de segurança</p>
