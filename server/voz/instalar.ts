@@ -14,8 +14,14 @@ const KOKORO_SHA256: Record<(typeof KOKORO_FILES)[number], string> = {
   'kokoro-v1.0.onnx': '7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5',
   'voices-v1.0.bin': 'bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d',
 }
+/** Erro com texto para a tela: sem isto a rota mostraria só "Algo deu errado". */
+function failure(message: string): Error {
+  return Object.assign(new Error(message), { userMessage: message })
+}
+
 /** O reconhecimento mais preciso que transcreve a frase de teste em até este tempo é o escolhido. */
 const STT_BUDGET_SECONDS = 2
+export const UV_MISSING = 'Falta o uv, que instala os programas da voz. Instale com "winget install astral-sh.uv" num terminal e tente de novo.'
 
 export function findUv(): string | null {
   const candidates: string[] = []
@@ -76,10 +82,18 @@ function lastLines(text: string, n = 3) {
     .slice(0, 400)
 }
 
-async function* download(url: string, dest: string, sha256: string, label: string, signal: AbortSignal): AsyncGenerator<VoiceInstallEvent> {
+async function* download(url: string, dest: string, sha256: string, what: string, signal: AbortSignal): AsyncGenerator<VoiceInstallEvent> {
   const part = `${dest}.part`
-  const res = await fetch(url, { signal, redirect: 'follow' })
-  if (!res.ok || !res.body) throw new Error(`Não consegui baixar ${label} (erro ${res.status}).`)
+  const label = `Baixando ${what}`
+  const offline = () => failure(`Não consegui baixar ${what}. Confira a internet e tente de novo.`)
+  let res: Response
+  try {
+    res = await fetch(url, { signal, redirect: 'follow' })
+  } catch (error) {
+    if (signal.aborted) throw error
+    throw offline()
+  }
+  if (!res.ok || !res.body) throw failure(`Não consegui baixar ${what} (erro ${res.status}).`)
   const total = Number(res.headers.get('content-length')) || 0
   const hash = createHash('sha256')
   const writer = Bun.file(part).writer()
@@ -100,11 +114,12 @@ async function* download(url: string, dest: string, sha256: string, label: strin
   } catch (error) {
     await Promise.resolve(writer.end()).catch(() => {})
     rmSync(part, { force: true })
-    throw error
+    if (signal.aborted) throw error
+    throw offline()
   }
   if (hash.digest('hex') !== sha256) {
     rmSync(part, { force: true })
-    throw new Error(`O arquivo de ${label} chegou diferente do esperado. Tente de novo.`)
+    throw failure(`Não consegui conferir ${what}: o arquivo chegou diferente do esperado. Tente de novo.`)
   }
   renameSync(part, dest)
 }
@@ -132,19 +147,16 @@ export async function* installVoice(opts: {
 }): AsyncGenerator<VoiceInstallEvent> {
   const { paths, signal } = opts
   const uv = findUv()
-  if (!uv) {
-    throw new Error('Falta o uv, que instala os programas da voz. Rode scripts\\instalar.ps1 de novo: ele instala o uv.')
-  }
+  if (!uv) throw failure(UV_MISSING)
 
   yield { type: 'etapa', texto: 'Instalando os programas da voz', percent: null }
-  const sync = await runProcess([uv, 'sync', '--frozen', ...(opts.gpu ? ['--extra', 'gpu'] : [])], paths.dir, signal)
-  if (sync.code !== 0) throw new Error(`Não consegui instalar os programas da voz: ${lastLines(sync.err)}`)
+  await syncVoicePrograms(uv, paths.dir, opts.gpu, signal)
 
   mkdirSync(paths.models, { recursive: true })
   for (const file of KOKORO_FILES) {
     const dest = join(paths.models, file)
     if (existsSync(dest)) continue
-    yield* download(`${KOKORO_URL}${file}`, dest, KOKORO_SHA256[file], 'Baixando a voz', signal)
+    yield* download(`${KOKORO_URL}${file}`, dest, KOKORO_SHA256[file], 'a voz', signal)
   }
 
   const wanted: SttModel[] = opts.gpu ? ['large-v3-turbo', 'small'] : ['small']
@@ -167,18 +179,27 @@ export async function* installVoice(opts: {
     }
     const result = await proc
     if (result.code !== 0 || !existsSync(join(dir, 'model.bin'))) {
-      throw new Error(`Não consegui baixar o reconhecimento de fala: ${lastLines(result.err)}`)
+      throw failure(`Não consegui baixar o reconhecimento de fala: ${lastLines(result.err)}`)
     }
   }
 
   yield { type: 'etapa', texto: 'Medindo a voz neste computador', percent: null }
   const measured = await runProcess([paths.python, '-X', 'utf8', paths.script, '--modelos', paths.models, '--medir'], paths.dir, signal)
-  if (measured.code !== 0) throw new Error(`A voz foi instalada, mas o teste falhou: ${lastLines(measured.err)}`)
+  if (measured.code !== 0) throw failure(`A voz foi instalada, mas o teste falhou: ${lastLines(measured.err)}`)
   const line = measured.out.trim().split(/\r?\n/).at(-1) ?? ''
   const report = JSON.parse(line) as MeasureReport
   const stt = chooseStt(report.stt)
-  if (!stt) throw new Error('A voz foi instalada, mas o reconhecimento de fala não entendeu a frase de teste.')
+  if (!stt) throw failure('A voz foi instalada, mas o reconhecimento de fala não entendeu a frase de teste.')
   opts.onChosen(stt, report)
+}
+
+/**
+ * Põe os programas da voz em dia com o uv.lock. Com placa NVIDIA entram os pacotes
+ * da GPU; sem eles, o uv tira esses pacotes, por isso o gpu tem de vir certo.
+ */
+export async function syncVoicePrograms(uv: string, dir: string, gpu: boolean, signal: AbortSignal): Promise<void> {
+  const sync = await runProcess([uv, 'sync', '--frozen', ...(gpu ? ['--extra', 'gpu'] : [])], dir, signal)
+  if (sync.code !== 0) throw failure(`Não consegui instalar os programas da voz: ${lastLines(sync.err)}`)
 }
 
 /** Apaga um download pela metade que tenha ficado para trás. */

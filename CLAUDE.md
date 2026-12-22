@@ -50,10 +50,10 @@ Reopen one only with new facts.
 - `bun run build`: the interface into `dist/`. `bun run start`: the server on http://127.0.0.1:7700, serving `dist/`.
 - `bun test`: every test, against a fake Ollama (`test/fake-ollama.ts`), so no model is needed. One file: `bun test test/dossier.test.ts`. One test: `bun test -t "<name>"`.
 - `bun run typecheck` (vue-tsc for `src/`, tsc for `server/`, `shared/`, `test/`, `scripts/`) and `bun run lint` (oxlint).
-- Windows scripts: `scripts\instalar.ps1` sets up the machine (Ollama variables, dependencies, build, desktop shortcut); `scripts\jarvis.ps1` or `JARVIS.cmd` opens the app (`-SoServidor` starts it without a window); `scripts\parar.ps1` stops the server. The `.ps1` files are UTF-8 with BOM and CRLF, because Windows PowerShell 5.1 misreads accents without the BOM.
+- Windows scripts: `JARVIS.cmd` is the one file the owner double-clicks. It runs `scripts\jarvis.ps1`, which first runs `scripts\instalar.ps1` in a visible window whenever `Test-PrecisaInstalar` says so (a program, `node_modules` or `dist` is missing, or the signature of the code and lockfiles differs from the stamp `node_modules\.jarvis-instalacao`), then starts Ollama and the server and opens the window (`-SoServidor` skips the window). The installer installs Bun, Ollama and uv through winget, sets the Ollama variables, runs `bun install` and the build, installs the voice with `bun scripts/instalar-voz.ts` and makes the desktop shortcut. Shared functions live in `scripts\comum.ps1`. `scripts\parar.ps1` stops the server. The `.ps1` files are UTF-8 with BOM and CRLF, because Windows PowerShell 5.1 misreads accents without the BOM.
 - Voice: Ajustes > Voz installs it (`uv sync --frozen` in `voz/`, plus `--extra gpu` with NVIDIA, then the models into the gitignored `voz/modelos/`). `bun test test/voz.test.ts` runs the whole call against a stub voice.
 - `bun scripts/gerar-icone.ts` regenerates `public/icone.ico` from the same drawing as `public/icone.svg`.
-- For a browser check without touching the owner's data, run the server with `JARVIS_PORT` and `JARVIS_DATA_DIR` pointing elsewhere.
+- For a browser check without touching the owner's data, run the server with `JARVIS_PORT` and `JARVIS_DATA_DIR` pointing elsewhere. For an install test on a copy of the folder, also set `JARVIS_SEM_ATALHO=1` and `JARVIS_MANTER_OLLAMA=1`, so the desktop shortcut and the machine's Ollama variables stay as they are.
 
 ## Code map
 

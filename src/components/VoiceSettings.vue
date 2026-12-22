@@ -130,7 +130,8 @@ const MODES: { value: CallMode; label: string }[] = [
         internet.
       </p>
       <p v-if="!status.canInstall" class="mt-3 text-[13px] leading-5 text-bad">
-        Falta o uv, que instala os programas da voz. Rode scripts\instalar.ps1 de novo: ele instala o uv.
+        Falta o uv, que instala os programas da voz. Instale com "winget install astral-sh.uv" num terminal e volte
+        aqui.
       </p>
       <div v-if="progress" class="mt-4">
         <div class="flex items-center justify-between text-[13px]">

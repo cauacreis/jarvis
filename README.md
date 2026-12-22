@@ -20,39 +20,28 @@ Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pe
 
 ## Instalar
 
-Precisa de Windows, Bun e Ollama:
+Dê dois cliques no `JARVIS.cmd`, na pasta do JARVIS. Na primeira vez, ele abre uma janela que mostra cada passo da instalação e, no fim, abre o JARVIS. Leva alguns minutos, a maior parte baixando a voz. Nas outras vezes ele abre direto.
 
-```powershell
-winget install Oven-sh.Bun
-```
+Funciona no Windows 10 e 11. Precisa de internet só na instalação. O que ele faz:
 
-```powershell
-winget install Ollama.Ollama
-```
+- Instala pelo winget o que faltar: o Bun, que roda o JARVIS, o Ollama, que roda o modelo, e o uv, que instala a voz. Sem o winget, ele diz onde baixar cada um.
+- Liga no Ollama o flash attention e o cache de contexto em 8 bits, com as variáveis de usuário `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0`, e reinicia o Ollama. Isso vale para todo uso do Ollama neste usuário, não só para o JARVIS.
+- Avisa se o Ollama estiver aberto para a rede (`OLLAMA_HOST`).
+- Instala as dependências e monta a interface.
+- Instala a voz, que ocupa cerca de 1,1 GB: os pacotes Python, a voz Kokoro e o reconhecimento Whisper. Com placa NVIDIA, baixa também os pacotes da placa e o Whisper turbo (1,5 GB). Se a voz falhar, o resto funciona, e dá para tentar de novo em Ajustes > Voz.
+- Cria o atalho JARVIS na área de trabalho.
 
-Depois, na pasta do JARVIS:
+Depois de atualizar o código, o `JARVIS.cmd` percebe a mudança e instala de novo só o que precisa.
+
+O modelo de linguagem fica para a primeira tela do JARVIS, porque a escolha é sua: ele olha a placa de vídeo e a memória, propõe o modelo da tabela, baixa com progresso e mede quanto de conversa cabe na placa. Em Ajustes, o teste de velocidade mede cada modelo instalado.
+
+Para ver a instalação passo a passo, ou escolher o que ela faz, rode o instalador direto:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\instalar.ps1
 ```
 
-O instalador faz quatro coisas:
-
-- Liga no Ollama o flash attention e o cache de contexto em 8 bits, com as variáveis de usuário `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0`, e reinicia o Ollama. Isso vale para todo uso do Ollama neste usuário, não só para o JARVIS.
-- Avisa se o Ollama estiver aberto para a rede (`OLLAMA_HOST`).
-- Instala as dependências e monta a interface.
-- Cria o atalho JARVIS na área de trabalho.
-- Avisa se faltar o uv, que a voz usa.
-
-No primeiro uso, o JARVIS olha a placa de vídeo e a memória e propõe o modelo da tabela. Depois baixa o modelo e mede quanto de conversa cabe na placa. Em Ajustes, o teste de velocidade mede cada modelo instalado.
-
-A voz é opcional e se instala em Ajustes > Voz. Ela precisa do uv:
-
-```powershell
-winget install astral-sh.uv
-```
-
-A instalação da voz ocupa cerca de 1,1 GB: os pacotes Python, a voz Kokoro e o reconhecimento Whisper. Com placa NVIDIA, baixa também os pacotes da placa e o Whisper turbo (1,5 GB).
+As opções `-SemVoz`, `-SemAtalho` e `-ManterOllama` pulam a voz, o atalho e o ajuste do Ollama.
 
 ## Usar
 

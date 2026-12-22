@@ -10,7 +10,8 @@ import { EventBus } from '../server/events'
 import { Engine } from '../server/jarvis/engine'
 import { Ollama } from '../server/llm/ollama'
 import { listeningContext, looksLikeEcho, SentenceSplitter, speakable } from '../server/voz/fala'
-import { chooseStt } from '../server/voz/instalar'
+import { errorMessage } from '../server/http'
+import { chooseStt, syncVoicePrograms } from '../server/voz/instalar'
 import { Call } from '../server/voz/ligacao'
 import { encodeFrame, encodeJson, FrameReader, splitSpeech } from '../server/voz/protocolo'
 import type { VoiceEvent, VoiceService } from '../server/voz/servico'
@@ -107,6 +108,12 @@ describe('protocolo da voz', () => {
     expect(chooseStt([r('large-v3-turbo', 12), r('small', 1.5)])).toBe('small')
     expect(chooseStt([r('large-v3-turbo', 12), r('small', 3.3)])).toBe('small')
     expect(chooseStt([r('small', 1, '')])).toBeNull()
+  })
+
+  test('erro na instalação da voz chega à tela com o motivo', async () => {
+    // O Bun no lugar do uv: "bun sync" falha, como um uv sync que não deu certo.
+    const error = await syncVoicePrograms(process.execPath, tmpdir(), false, new AbortController().signal).catch((e: unknown) => e)
+    expect(errorMessage(error).startsWith('Não consegui instalar os programas da voz')).toBe(true)
   })
 })
 

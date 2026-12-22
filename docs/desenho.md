@@ -96,6 +96,7 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - Primeiro uso guiado: detecta a placa, baixa o modelo com progresso, faz o ajuste do motor e começa pela conversa de apresentação
 - Atalhos de teclado, tema claro e escuro, backup e restauração
 - Abre em janela própria pelo atalho JARVIS, sem cara de navegador
+- Instala com dois cliques no `JARVIS.cmd`: na primeira vez, e depois de cada atualização do código, instala o que faltar (Bun, Ollama, uv, dependências, interface e voz) numa janela que mostra cada passo, e então abre
 - O nome do assistente é seu: JARVIS por padrão, trocado no primeiro uso ou em Ajustes
 
 **Fase 2: voz, construída no notebook em 21/12/2026**

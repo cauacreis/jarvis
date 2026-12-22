@@ -122,18 +122,18 @@ Limites conhecidos:
 
 ## 5. Na máquina nova: adaptar, não reescrever
 
-1. Instale o que falta: driver NVIDIA recente, `winget install Git.Git`, `winget install Oven-sh.Bun`, `winget install Ollama.Ollama` e, para a fase 2, `winget install astral-sh.uv`.
+1. Instale o driver NVIDIA recente e o Git (`winget install Git.Git`). O resto, o `JARVIS.cmd` instala.
 2. Clone o repositório na pasta Documentos: `git clone https://github.com/cauacreis/jarvis.git "JARVIS 2.0"`.
 3. Para ter as skills de design, copie a pasta `.gemini\config` do notebook e ligue a unslop: `New-Item -ItemType Junction -Path "$HOME\.claude\skills\unslop" -Target "$HOME\.gemini\config\skills\unslop"`.
 4. Para levar as conversas feitas no notebook, use o backup em Ajustes no notebook e a restauração em Ajustes na máquina nova. A pasta `data/` não vai pelo git.
-5. Rode `scripts\instalar.ps1`: ele liga o flash attention e o cache de contexto em 8 bits no Ollama, instala as dependências, gera o build e cria o atalho JARVIS. Se faltar o uv, ele avisa.
+5. Dê dois cliques no `JARVIS.cmd`. Na primeira vez ele instala pelo winget o Bun, o Ollama e o uv, liga o flash attention e o cache de contexto em 8 bits no Ollama, instala as dependências, monta a interface, instala a voz (com a placa NVIDIA, os pacotes da GPU e o Whisper turbo) e cria o atalho JARVIS. Depois abre o JARVIS.
 6. Abra o JARVIS. O primeiro uso lê as peças, propõe o modelo da tabela, baixa e ajusta o contexto até o modelo caber na placa. Depois, rode o teste de velocidade em Ajustes > Trocar de modelo para confirmar a escolha.
 7. Valide o que o notebook não consegue validar:
    - a qualidade das respostas em português, comparando o Qwen3.8-27B com o Gemma 4 em cinco cenários reais;
    - os níveis de pensamento do modelo grande (`thinking.values` do `/api/show`);
    - a velocidade e se o modelo denso ficou 100% na placa (`ollama ps`);
    - a qualidade da extração do dossiê e do perfil com o modelo grande.
-8. Instale a voz em Ajustes > Voz. Com placa NVIDIA, a instalação põe os pacotes da GPU (`uv sync --frozen --extra gpu`) e baixa também o Whisper turbo (1,5 GB). O teste da instalação escolhe o reconhecimento mais preciso que transcreve em até 2 s. Valide:
+8. A voz já veio no passo 5. Com placa NVIDIA, a instalação põe os pacotes da GPU (`uv sync --frozen --extra gpu`) e baixa também o Whisper turbo (1,5 GB). O teste da instalação escolhe o reconhecimento mais preciso que transcreve em até 2 s. Valide:
    - uma ligação real, com fone e sem fone;
    - o tempo do fim da sua fala até a voz começar (no notebook, de 6,5 a 7 s);
    - a síntese da voz: o Kokoro continua no processador. Se a primeira frase demorar, teste o `onnxruntime-gpu` no lugar do `onnxruntime`, que não convivem no mesmo ambiente.
