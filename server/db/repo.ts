@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import {
   DEFAULT_ASSISTANT_NAME,
+  VOICES,
   type ConsensusDocument,
   type Depth,
   type Dossier,
@@ -62,7 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   userName: '',
   assistantName: DEFAULT_ASSISTANT_NAME,
   speed: null,
-  voice: { stt: 'small', voice: 'pf_dora', speed: 1, mode: 'maos-livres' },
+  voice: { voice: 'javert', speed: 1, mode: 'maos-livres' },
   setupDone: false,
   tuned: null,
 }
@@ -177,6 +178,9 @@ export class Repo {
         // valor corrompido: fica o padrão
       }
     }
+    // Voz de uma versão antiga, que não existe mais, vira a padrão.
+    const { voice, speed, mode } = settings.voice
+    settings.voice = { voice: VOICES.includes(voice) ? voice : DEFAULT_SETTINGS.voice.voice, speed, mode }
     return settings
   }
 

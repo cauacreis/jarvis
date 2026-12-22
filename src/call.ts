@@ -4,8 +4,8 @@ import { applyLiveChat, loadSession, store } from './store'
 import { toast } from './ui'
 
 // A ligação no navegador: o microfone vai para o servidor em quadros de 20 ms
-// (16 kHz), e a voz do assistente volta frase a frase e toca em sequência. Duas
-// trilhas de áudio separadas: pausar a voz não pode parar o microfone.
+// (16 kHz), e a voz do assistente volta em pedaços de cada frase, que tocam emendados à
+// medida que chegam. Duas trilhas de áudio separadas: pausar a voz não pode parar o microfone.
 
 export type CallPhase = CallState | 'desligada' | 'conectando'
 
@@ -23,20 +23,29 @@ export const call = reactive({
 /** Para a forma de onda: o microfone e a voz do assistente. */
 export const meters: { mic: AnalyserNode | null; voice: AnalyserNode | null } = { mic: null, voice: null }
 
-interface Playing {
+/** Uma frase tocando: vários pedaços emendados, e o aviso de que não vem mais nenhum. */
+interface Speech {
   id: number
-  source: AudioBufferSourceNode
+  sources: Set<AudioBufferSourceNode>
   startAt: number
   started: boolean
+  complete: boolean
   cancelled: boolean
 }
+
+/**
+ * Folga antes do primeiro som: absorve um pedaço que atrase. Se a voz engasgar mesmo assim,
+ * a folga cresce: começar um pouco depois soa melhor do que picotar a frase.
+ */
+const LEAD_SECONDS = { min: 0.2, max: 0.9 } as const
 
 let ws: WebSocket | null = null
 let micStream: MediaStream | null = null
 let captureCtx: AudioContext | null = null
 let playCtx: AudioContext | null = null
-let playing: Playing[] = []
+let playing: Speech[] = []
 let playhead = 0
+let lead: number = LEAD_SECONDS.min
 let ticker: number | null = null
 
 function send(message: CallClientMessage) {
@@ -58,6 +67,7 @@ export async function startCall(sessionId: string, mode: CallMode) {
   store.inCall = sessionId
   // As duas trilhas nascem no clique, antes de qualquer espera: o navegador só
   // deixa tocar áudio que começou num gesto da pessoa.
+  lead = LEAD_SECONDS.min
   captureCtx = new AudioContext()
   playCtx = new AudioContext()
   meters.voice = playCtx.createAnalyser()
@@ -148,6 +158,13 @@ function onMessage(message: CallServerMessage) {
       break
     case 'fala':
       break
+    case 'fala-fim': {
+      const speech = playing.find((s) => s.id === message.id)
+      if (!speech) break
+      speech.complete = true
+      finishIfDone(speech)
+      break
+    }
   }
 }
 
@@ -161,15 +178,30 @@ function onAudio(data: ArrayBuffer) {
   const source = playCtx.createBufferSource()
   source.buffer = buffer
   source.connect(meters.voice)
-  const startAt = Math.max(playCtx.currentTime + 0.05, playhead)
+  let speech = playing.find((s) => s.id === id)
+  const late = playhead <= playCtx.currentTime
+  // O som acabou no meio da frase: a síntese não acompanhou.
+  if (late && speech) lead = Math.min(LEAD_SECONDS.max, lead * 1.6)
+  const startAt = late ? playCtx.currentTime + lead : playhead
   playhead = startAt + buffer.duration
-  const item: Playing = { id, source, startAt, started: false, cancelled: false }
+  if (!speech) {
+    speech = { id, sources: new Set(), startAt, started: false, complete: false, cancelled: false }
+    playing.push(speech)
+  }
+  const current = speech
+  current.sources.add(source)
   source.onended = () => {
-    playing = playing.filter((p) => p !== item)
-    if (!item.cancelled) send({ type: 'tocou', id })
+    current.sources.delete(source)
+    finishIfDone(current)
   }
   source.start(startAt)
-  playing.push(item)
+}
+
+function finishIfDone(speech: Speech) {
+  if (speech.cancelled || !speech.complete || speech.sources.size) return
+  playing = playing.filter((s) => s !== speech)
+  lead = Math.max(LEAD_SECONDS.min, lead * 0.92)
+  send({ type: 'tocou', id: speech.id })
 }
 
 /** Avisa quando cada frase começa a tocar: é o que a pessoa já ouviu. */
@@ -184,12 +216,14 @@ function tick() {
 }
 
 function stopPlayback() {
-  for (const item of playing) {
-    item.cancelled = true
-    try {
-      item.source.stop()
-    } catch {
-      // já tinha terminado
+  for (const speech of playing) {
+    speech.cancelled = true
+    for (const source of speech.sources) {
+      try {
+        source.stop()
+      } catch {
+        // já tinha terminado
+      }
     }
   }
   playing = []

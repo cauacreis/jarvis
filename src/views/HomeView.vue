@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { Menu } from 'lucide-vue-next'
-import { PHASE_LABELS, type Depth } from '@shared/types'
+import { PHASE_LABELS, type DepthChoice } from '@shared/types'
 import ChatComposer from '@/components/ChatComposer.vue'
 import { assistantName, canChat, createSession, sendMessage, store } from '@/store'
 import { toastError, ui, when } from '@/ui'
@@ -12,7 +12,7 @@ const hasIntro = computed(() => store.sessions.some((s) => s.kind === 'apresenta
 const recent = computed(() => store.sessions.find((s) => s.kind === 'ideia' && s.status === 'ativa'))
 const ready = computed(() => canChat())
 
-async function start(payload: { content: string; depth: Depth }) {
+async function start(payload: { content: string; depth: DepthChoice }) {
   try {
     const detail = await createSession('ideia')
     void router.push(`/s/${detail.session.id}`)

@@ -2,12 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Download, LoaderCircle, Volume2 } from 'lucide-vue-next'
 import {
-  STT_LABELS,
-  STT_SIZES_MB,
+  VOICE_DOWNLOAD_MB,
+  VOICE_GROUPS,
   VOICE_LABELS,
-  VOICES,
   type CallMode,
-  type SttModel,
   type VoiceInstallEvent,
   type VoiceName,
   type VoiceStatus,
@@ -20,9 +18,10 @@ import { decimalText, errorText, toastError } from '@/ui'
 const status = ref<VoiceStatus | null>(null)
 const progress = ref<{ text: string; percent: number | null } | null>(null)
 const error = ref<string | null>(null)
-const sampling = ref(false)
+const sampling = ref<VoiceName | null>(null)
 let installCtrl: AbortController | null = null
 let sampleCtx: AudioContext | null = null
+let samplePlaying: AudioBufferSourceNode | null = null
 
 const voice = computed(() => store.status?.settings.voice ?? null)
 const speedDraft = ref(voice.value?.speed ?? 1)
@@ -41,12 +40,7 @@ onBeforeUnmount(() => {
 })
 
 const installed = computed(() => !!status.value && status.value.missing.length === 0)
-const downloadSize = computed(() => {
-  const s = status.value
-  if (!s) return ''
-  const total = 340 + STT_SIZES_MB.small + (s.gpu ? STT_SIZES_MB['large-v3-turbo'] : 0) + 300
-  return total >= 1000 ? `${decimalText(Math.round(total / 100) / 10)} GB` : `${total} MB`
-})
+const downloadSize = `${decimalText(VOICE_DOWNLOAD_MB / 1000)} GB`
 
 async function install() {
   error.value = null
@@ -73,7 +67,7 @@ function cancelInstall() {
   installCtrl?.abort()
 }
 
-async function save(patch: Partial<{ voice: VoiceName; speed: number; mode: CallMode; stt: SttModel }>) {
+async function save(patch: Partial<{ voice: VoiceName; speed: number; mode: CallMode }>) {
   if (!voice.value) return
   try {
     await saveSettings({ voice: { ...voice.value, ...patch } })
@@ -89,7 +83,9 @@ function saveSpeed() {
 
 async function listen(name: VoiceName) {
   if (sampling.value) return
-  sampling.value = true
+  sampling.value = name
+  samplePlaying?.stop()
+  samplePlaying = null
   try {
     const res = await fetch('/api/voz/amostra', {
       method: 'POST',
@@ -106,10 +102,11 @@ async function listen(name: VoiceName) {
     source.buffer = buffer
     source.connect(sampleCtx.destination)
     source.start()
+    samplePlaying = source
   } catch (e) {
     toastError(e)
   } finally {
-    sampling.value = false
+    sampling.value = null
   }
 }
 
@@ -126,7 +123,7 @@ const MODES: { value: CallMode; label: string }[] = [
     <template v-if="status && !installed">
       <p class="text-[14px] leading-[22px] text-fg-2">
         Para conversar por voz, a voz precisa ser instalada uma vez: os programas, a voz sintetizada e o
-        reconhecimento de fala. São cerca de {{ downloadSize }}{{ status.gpu ? ', mais os pacotes da placa de vídeo,' : '' }} baixados agora; depois tudo roda neste computador, sem
+        reconhecimento de fala. São cerca de {{ downloadSize }} baixados agora; depois tudo roda neste computador, sem
         internet.
       </p>
       <p v-if="!status.canInstall" class="mt-3 text-[13px] leading-5 text-bad">
@@ -162,35 +159,39 @@ const MODES: { value: CallMode; label: string }[] = [
     <template v-if="installed && voice">
       <div class="flex flex-col gap-6">
         <div>
-          <p class="text-[13px] text-fg-2">Voz</p>
-          <div class="mt-2 flex flex-wrap gap-2" role="radiogroup" aria-label="Voz">
-            <div
-              v-for="name in VOICES"
-              :key="name"
-              class="flex items-center rounded-lg border transition-colors"
-              :class="voice.voice === name ? 'border-fg/20 bg-raised shadow-top' : 'border-fg/8 hover:border-fg/16'"
-            >
-              <button
-                type="button"
-                role="radio"
-                :aria-checked="voice.voice === name"
-                class="h-8 pl-3 pr-2 text-[13px]"
-                :class="voice.voice === name ? 'text-fg' : 'text-fg-2'"
-                @click="save({ voice: name })"
-              >
-                {{ VOICE_LABELS[name] }}
-              </button>
-              <button
-                type="button"
-                class="btn btn-quiet btn-icon-sm mr-1"
-                :aria-label="`Ouvir a voz ${VOICE_LABELS[name]}`"
-                :title="`Ouvir ${VOICE_LABELS[name]}`"
-                :disabled="sampling || !!call.sessionId"
-                @click="listen(name)"
-              >
-                <LoaderCircle v-if="sampling" :size="16" :stroke-width="1.5" class="animate-spin" />
-                <Volume2 v-else :size="16" :stroke-width="1.5" />
-              </button>
+          <div role="radiogroup" aria-label="Voz" class="flex flex-col gap-4">
+            <div v-for="group in VOICE_GROUPS" :key="group.label">
+              <p class="text-[13px] text-fg-2">{{ group.label }}</p>
+              <div class="mt-2 flex flex-wrap gap-2">
+                <div
+                  v-for="name in group.voices"
+                  :key="name"
+                  class="flex items-center rounded-lg border transition-colors"
+                  :class="voice.voice === name ? 'border-fg/20 bg-raised shadow-top' : 'border-fg/8 hover:border-fg/16'"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    :aria-checked="voice.voice === name"
+                    class="h-8 pl-3 pr-2 text-[13px]"
+                    :class="voice.voice === name ? 'text-fg' : 'text-fg-2'"
+                    @click="save({ voice: name })"
+                  >
+                    {{ VOICE_LABELS[name] }}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-quiet btn-icon-sm mr-1"
+                    :aria-label="`Ouvir a voz ${VOICE_LABELS[name]}`"
+                    :title="`Ouvir ${VOICE_LABELS[name]}`"
+                    :disabled="!!sampling || !!call.sessionId"
+                    @click="listen(name)"
+                  >
+                    <LoaderCircle v-if="sampling === name" :size="16" :stroke-width="1.5" class="animate-spin" />
+                    <Volume2 v-else :size="16" :stroke-width="1.5" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
           <p class="mt-1.5 text-[12px] leading-4 text-fg-3">A primeira amostra demora alguns segundos: a voz carrega.</p>
@@ -235,27 +236,6 @@ const MODES: { value: CallMode; label: string }[] = [
           </p>
         </div>
 
-        <div>
-          <p class="text-[13px] text-fg-2">Reconhecimento de fala</p>
-          <div v-if="status && status.installedStt.length > 1" class="mt-2 flex flex-wrap gap-2" role="radiogroup" aria-label="Reconhecimento de fala">
-            <button
-              v-for="model in status.installedStt"
-              :key="model"
-              type="button"
-              role="radio"
-              :aria-checked="voice.stt === model"
-              class="h-8 rounded-lg border px-3 text-[13px] transition-colors"
-              :class="voice.stt === model ? 'border-fg/20 bg-raised text-fg shadow-top' : 'border-fg/8 text-fg-2 hover:border-fg/16'"
-              @click="save({ stt: model })"
-            >
-              {{ STT_LABELS[model] }}
-            </button>
-          </div>
-          <p class="mt-1.5 text-[13px] leading-5 text-fg-3">
-            {{ STT_LABELS[voice.stt] }}, escolhido pelo teste da instalação: o mais preciso que entende você rápido neste
-            computador.
-          </p>
-        </div>
       </div>
     </template>
 

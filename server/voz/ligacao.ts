@@ -3,16 +3,20 @@ import type { Repo } from '../db/repo'
 import type { EventBus } from '../events'
 import { errorMessage } from '../http'
 import type { Engine, ReplyContext } from '../jarvis/engine'
-import { listeningContext, looksLikeEcho, SentenceSplitter, speakable } from './fala'
+import { Rotation, SPOKEN_SLOW, SPOKEN_STILL, SPOKEN_THINKING } from '../jarvis/ritmo'
+import { isBackchannel, looksLikeEcho, SentenceSplitter, speakable } from './fala'
 import type { VoiceEvent, VoiceService } from './servico'
 
 // Uma ligação: a fala da pessoa vira mensagem, a resposta vira voz frase a frase, e
-// tudo fica salvo na sessão como numa conversa digitada.
+// tudo fica salvo na sessão como numa conversa digitada. Ninguém fica no silêncio: se a
+// pergunta pede análise, ele avisa na hora que vai pensar; se a resposta demora, ele reage.
 
 interface Chunk {
   id: number
   text: string
   state: 'gerando' | 'pronto' | 'tocando' | 'tocou'
+  /** "Deixa eu pensar": preenche a espera, mas não faz parte da resposta nem fica salvo. */
+  filler: boolean
 }
 
 interface Turn {
@@ -26,6 +30,9 @@ interface Turn {
   stopped: boolean
   /** A resposta chegou ao tamanho máximo da ligação e a geração foi parada. */
   capped: boolean
+  /** O modelo já disse alguma coisa: a frase está a caminho, e reagir só atrapalharia. */
+  started: boolean
+  timers: ReturnType<typeof setTimeout>[]
   done: Promise<void>
 }
 
@@ -43,8 +50,14 @@ export interface CallDeps {
 /** Depois de a voz parar, o que o microfone ouvir neste intervalo ainda pode ser eco. */
 const ECHO_WINDOW_MS = 4000
 /** Ligação não é palestra: a resposta falada para aqui, mesmo que o modelo queira seguir. */
-const MAX_SENTENCES = 5
-const MAX_WORDS = 75
+const LIMITS = { curta: { sentences: 5, words: 70 }, elaborada: { sentences: 8, words: 110 } } as const
+/** Sem nenhuma palavra da resposta até aqui, ele reage para a pessoa não ficar no silêncio. */
+const REACT_MS = 1300
+/** "Oi" e "sim" não pedem "deixa eu ver": espera mais antes de reagir. */
+const REACT_SHORT_MS = 2600
+/** Uma folga antes do "deixa eu pensar": quem só respirou no meio da fala ainda pode continuar. */
+const THINKING_MS = 350
+const STILL_MS = [9_000, 20_000, 36_000]
 
 export class Call {
   private state: CallState | null = null
@@ -58,6 +71,9 @@ export class Call {
   private echoes = 0
   private lastSpoken = ''
   private lastSpokeAt = 0
+  private readonly thinking = new Rotation(SPOKEN_THINKING)
+  private readonly slow = new Rotation(SPOKEN_SLOW)
+  private readonly still = new Rotation(SPOKEN_STILL)
 
   constructor(private readonly d: CallDeps) {}
 
@@ -72,15 +88,18 @@ export class Call {
     this.off = voice.subscribe((event) => this.onVoice(event))
     this.setState('preparando')
     // Enquanto a voz carrega, o Ollama já lê a conversa.
-    void engine.warmup(sessionId).catch((error: unknown) => this.d.log('falha ao preparar a conversa', error))
+    void engine.warmup(sessionId, true).catch((error: unknown) => this.d.log('falha ao preparar a conversa', error))
     try {
-      const ready = await voice.start(this.d.repo().getSettings().voice.stt)
+      await voice.start()
       if (this.ended) return
       this.ready = true
-      this.d.send({ type: 'pronto', stt: ready.stt, dispositivo: ready.dispositivo, parciais: ready.parciais })
+      this.d.send({ type: 'pronto' })
       voice.send({ cmd: 'zerar' })
       voice.send({ cmd: 'calar' })
-      voice.send({ cmd: 'ouvir', modo: mode, mudo: false, assistenteFalando: false, contexto: this.context() })
+      voice.send({ cmd: 'ouvir', modo: mode, mudo: false, assistenteFalando: false })
+      // As reações ficam prontas de antemão, para saírem sem espera nenhuma.
+      const { voice: voz, speed } = this.d.repo().getSettings().voice
+      voice.send({ cmd: 'aquecer', textos: [...SPOKEN_THINKING, ...SPOKEN_SLOW, ...SPOKEN_STILL], voz, velocidade: speed })
       this.setState('ouvindo')
     } catch (error) {
       if (this.ended) return
@@ -161,14 +180,7 @@ export class Call {
         this.d.send({ type: 'parcial', texto: event.texto })
         break
       case 'descartado':
-        if (turn?.paused) {
-          turn.paused = false
-          this.d.voice.send({ cmd: 'segurar', on: false })
-          if (this.speaking) this.d.send({ type: 'continuar' })
-          this.setState(this.speaking ? 'falando' : 'pensando')
-        } else if (!turn) {
-          this.setState('ouvindo')
-        }
+        this.resume()
         break
       case 'final':
         this.enqueue(() => this.onFinal(event.texto))
@@ -176,22 +188,30 @@ export class Call {
       case 'audio': {
         const chunk = turn?.chunks.find((c) => c.id === event.id)
         if (!turn || !chunk || turn.stopped) break
-        chunk.state = 'pronto'
-        const header = new Uint8Array(4)
-        new DataView(header.buffer).setUint32(0, event.id, true)
+        // A frase chega em pedaços: o primeiro já toca, sem esperar os outros.
+        if (chunk.state === 'gerando') {
+          chunk.state = 'pronto'
+          this.d.send({ type: 'fala', id: event.id, texto: chunk.text })
+        }
         const bytes = new Uint8Array(4 + event.pcm.byteLength)
-        bytes.set(header)
+        new DataView(bytes.buffer).setUint32(0, event.id, true)
         bytes.set(event.pcm, 4)
-        this.d.send({ type: 'fala', id: event.id, texto: chunk.text, taxa: 24_000, segundos: event.pcm.byteLength / 48_000 })
         this.d.sendAudio(bytes)
         break
       }
+      case 'voz_fim':
+        if (turn?.chunks.some((c) => c.id === event.id) && !turn.stopped) this.d.send({ type: 'fala-fim', id: event.id })
+        break
       case 'voz_erro': {
         const chunk = turn?.chunks.find((c) => c.id === event.id)
         if (!turn || !chunk) break
         this.d.log(`frase não sintetizada: ${event.mensagem}`)
-        chunk.state = 'tocou'
-        this.checkTurnEnd(turn)
+        if (chunk.state === 'gerando') {
+          chunk.state = 'tocou'
+          this.checkTurnEnd(turn)
+        } else {
+          this.d.send({ type: 'fala-fim', id: event.id })
+        }
         break
       }
       case 'erro':
@@ -214,16 +234,14 @@ export class Call {
     const turn = this.turn
     const recent = Date.now() - this.lastSpokeAt < ECHO_WINDOW_MS
     const spoken = turn ? turn.chunks.map((c) => c.text).join(' ') : recent ? this.lastSpoken : ''
+    // "Uhum" no meio da resposta é acompanhar, não interromper. Depois de uma pergunta, é resposta.
+    if (turn && isBackchannel(text) && !askingNow(turn)) {
+      this.resume()
+      return
+    }
     if (spoken && looksLikeEcho(text, spoken)) {
       this.echoes++
-      if (turn?.paused) {
-        turn.paused = false
-        this.d.voice.send({ cmd: 'segurar', on: false })
-        if (this.speaking) this.d.send({ type: 'continuar' })
-        this.setState(this.speaking ? 'falando' : 'pensando')
-      } else if (!turn) {
-        this.setState('ouvindo')
-      }
+      this.resume()
       if (this.echoes === 2) {
         this.d.send({
           type: 'aviso',
@@ -265,23 +283,29 @@ export class Call {
       paused: false,
       stopped: false,
       capped: false,
+      started: false,
+      timers: [],
       done: Promise.resolve(),
     }
     ctx.keepOnAbort = () =>
       turn.capped && !turn.stopped
-        ? { text: turn.chunks.map((c) => c.text).join(' '), interrupted: false }
+        ? { text: answer(turn).map((c) => c.text).join(' '), interrupted: false }
         : { text: heardText(turn), interrupted: true }
     this.turn = turn
     this.setState('pensando')
+    this.fillSilence(turn, text)
+    const limit = LIMITS[ctx.elaborate ? 'elaborada' : 'curta']
     turn.done = (async () => {
       try {
         for await (const event of engine.streamReply(ctx)) {
           if (event.type === 'ping') continue
           this.d.send({ type: 'chat', event })
+          if (event.type === 'content') turn.started = true
           if (event.type === 'content' && !turn.stopped && !turn.capped) {
             for (const sentence of turn.splitter.push(event.text)) this.speak(turn, sentence)
-            const words = turn.chunks.reduce((n, c) => n + c.text.split(/\s+/).length, 0)
-            if (turn.chunks.length >= MAX_SENTENCES || words >= MAX_WORDS) {
+            const said = answer(turn)
+            const words = said.reduce((n, c) => n + c.text.split(/\s+/).length, 0)
+            if (said.length >= limit.sentences || words >= limit.words) {
               turn.capped = true
               ctx.ctrl.abort()
             }
@@ -293,6 +317,7 @@ export class Call {
         this.d.log('falha na resposta da ligação', error)
       }
       turn.generating = false
+      clearTimers(turn)
       if (!turn.stopped) {
         if (!turn.capped) for (const sentence of turn.splitter.flush()) this.speak(turn, sentence)
         this.checkTurnEnd(turn)
@@ -300,11 +325,27 @@ export class Call {
     })()
   }
 
-  private speak(turn: Turn, sentence: string) {
+  /** Avisa que vai pensar, ou reage se a resposta estiver demorando. */
+  private fillSilence(turn: Turn, asked: string) {
+    const waiting = () => turn === this.turn && !turn.stopped && !turn.paused && !turn.started
+    if (turn.ctx.elaborate) {
+      turn.timers.push(setTimeout(() => waiting() && this.speak(turn, this.thinking.take(), true), THINKING_MS))
+    } else {
+      const short = asked.trim().split(/\s+/).length < 4
+      turn.timers.push(
+        setTimeout(() => waiting() && this.speak(turn, this.slow.take(), true), short ? REACT_SHORT_MS : REACT_MS),
+      )
+    }
+    for (const ms of STILL_MS) {
+      turn.timers.push(setTimeout(() => waiting() && this.speak(turn, this.still.take(), true), ms))
+    }
+  }
+
+  private speak(turn: Turn, sentence: string, filler = false) {
     const text = speakable(sentence)
     if (!/[\p{L}\p{N}]/u.test(text)) return
     const id = this.nextId++
-    turn.chunks.push({ id, text, state: 'gerando' })
+    turn.chunks.push({ id, text, state: 'gerando', filler })
     const { voice, speed } = this.d.repo().getSettings().voice
     this.d.voice.send({ cmd: 'falar', id, texto: text, voz: voice, velocidade: speed })
   }
@@ -316,8 +357,20 @@ export class Call {
     this.lastSpoken = turn.chunks.map((c) => c.text).join(' ')
     this.lastSpokeAt = Date.now()
     this.setSpeaking(false)
-    this.d.voice.send({ cmd: 'ouvir', contexto: this.context() })
     if (this.state !== 'escutando') this.setState('ouvindo')
+  }
+
+  /** O que o microfone pegou não era a vez da pessoa: a voz continua de onde parou. */
+  private resume() {
+    const turn = this.turn
+    if (turn?.paused) {
+      turn.paused = false
+      this.d.voice.send({ cmd: 'segurar', on: false })
+      if (this.speaking) this.d.send({ type: 'continuar' })
+      this.setState(this.speaking ? 'falando' : 'pensando')
+    } else if (!turn) {
+      this.setState('ouvindo')
+    }
   }
 
   /** Para a resposta em curso. Devolve o que a pessoa chegou a ouvir. */
@@ -325,6 +378,7 @@ export class Call {
     const turn = this.turn
     if (!turn) return ''
     turn.stopped = true
+    clearTimers(turn)
     this.d.voice.send({ cmd: 'calar' })
     this.d.send({ type: 'calar' })
     const heard = heardText(turn)
@@ -337,7 +391,7 @@ export class Call {
       if (!heard.trim()) {
         repo.deleteMessage(turn.saved.id)
         events.emit({ type: 'message-removed', sessionId, messageId: turn.saved.id })
-      } else if (turn.chunks.some((c) => c.state !== 'tocou')) {
+      } else if (answer(turn).some((c) => c.state !== 'tocou')) {
         const message = repo.updateMessage(turn.saved.id, { content: heard, interrupted: true })
         if (message) events.emit({ type: 'message', sessionId, message })
       }
@@ -348,7 +402,6 @@ export class Call {
       this.lastSpokeAt = Date.now()
     }
     this.setSpeaking(false)
-    this.d.voice.send({ cmd: 'ouvir', contexto: this.context() })
     return heard
   }
 
@@ -385,26 +438,25 @@ export class Call {
     this.speaking = on
     if (this.ready) this.d.voice.send({ cmd: 'ouvir', assistenteFalando: on })
   }
+}
 
-  private context() {
-    const repo = this.d.repo()
-    const settings = repo.getSettings()
-    const session = repo.getSession(this.d.sessionId)
-    const lastReply = repo
-      .listMessages(this.d.sessionId)
-      .findLast((m) => m.role === 'assistant')?.content
-    return listeningContext({
-      assistantName: settings.assistantName,
-      userName: settings.userName,
-      title: session?.title ?? null,
-      lastReply: lastReply ?? null,
-    })
-  }
+/** As frases da resposta, sem os "deixa eu pensar". */
+const answer = (turn: Turn) => turn.chunks.filter((c) => !c.filler)
+
+/** O que está tocando agora termina em pergunta: um "sim" é resposta, não acompanhamento. */
+function askingNow(turn: Turn): boolean {
+  const current = turn.chunks.findLast((c) => c.state === 'tocando') ?? turn.chunks.findLast((c) => c.state === 'tocou')
+  return !!current && !current.filler && current.text.trim().endsWith('?')
+}
+
+function clearTimers(turn: Turn) {
+  for (const timer of turn.timers) clearTimeout(timer)
+  turn.timers = []
 }
 
 /** As frases que já começaram a tocar: é o que a pessoa ouviu, ou começou a ouvir. */
 function heardText(turn: Turn): string {
-  return turn.chunks
+  return answer(turn)
     .filter((c) => c.state === 'tocando' || c.state === 'tocou')
     .map((c) => c.text)
     .join(' ')

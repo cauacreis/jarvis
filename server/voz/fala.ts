@@ -22,6 +22,8 @@ export function speakable(text: string): string {
     .replace(/^[ \t]*\|(.*)\|[ \t]*$/gm, (_m, inner: string) => `${inner.split('|').map((c) => c.trim()).filter(Boolean).join(', ')}.`)
     .replace(/[ \t]*\|[ \t]*/g, ', ')
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '')
+    // "JARVIS" e "SEBRAE" são lidos como palavra; sigla sem vogal, como CNPJ, fica como está.
+    .replace(/\p{Lu}{4,}/gu, (w) => (/[AEIOUÁÉÍÓÚÂÊÔÃÕ]/.test(w) ? w[0] + w.slice(1).toLowerCase() : w))
     .replace(/R\$\s?(\d[\d.,]*)/g, '$1 reais')
     .replace(/(\d)\s?%/g, '$1 por cento')
     .replace(/\s+/g, ' ')
@@ -30,7 +32,7 @@ export function speakable(text: string): string {
 
 const ABBREVIATIONS = new Set(['sr', 'sra', 'srta', 'dr', 'dra', 'prof', 'profa', 'etc', 'ex', 'obs', 'vs', 'av', 'pág', 'p', 'n', 'nº'])
 /** A primeira frase longa é cortada numa vírgula, para a voz começar logo. */
-const FIRST_SOFT_LIMIT = 70
+const FIRST_SOFT_LIMIT = 48
 const MAX_CHUNK = 260
 const MIN_CHUNK = 18
 
@@ -93,7 +95,7 @@ export class SentenceSplitter {
     if (newline >= 0) return newline + 1
     if (this.emitted === 0 && b.length > FIRST_SOFT_LIMIT) {
       const comma = b.lastIndexOf(', ', FIRST_SOFT_LIMIT)
-      if (comma > 24) return comma + 1
+      if (comma >= MIN_CHUNK) return comma + 1
     }
     if (b.length > MAX_CHUNK) {
       const space = b.lastIndexOf(' ', MAX_CHUNK)
@@ -149,10 +151,13 @@ export function looksLikeEcho(heard: string, spoken: string): boolean {
   return total > 0 && hits / total >= 0.6
 }
 
-/** O fim da última fala do assistente, para o reconhecimento saber do que se fala. */
-export function listeningContext(input: { assistantName: string; userName: string; title: string | null; lastReply: string | null }) {
-  const who = input.userName ? `${input.assistantName} e ${input.userName}` : input.assistantName
-  const about = input.title ? ` sobre ${input.title}` : ''
-  const tail = input.lastReply ? speakable(input.lastReply).slice(-220) : ''
-  return `${who} conversam${about}. ${tail}`.trim()
+const BACKCHANNEL = new Set([
+  'a', 'ah', 'ah sim', 'ah ta', 'aham', 'ahan', 'beleza', 'certo', 'claro', 'e', 'entendi', 'exato', 'hum', 'hum hum',
+  'isso', 'isso ai', 'isso mesmo', 'legal', 'ok', 'okay', 'pode ser', 'pois e', 'sei', 'sim', 'sim sim', 'ta', 'ta bom',
+  'ta certo', 'ta ok', 'tranquilo', 'uhum', 'uhum uhum',
+])
+
+/** Quem só acompanha ("uhum", "tá bom") não está pedindo a palavra. */
+export function isBackchannel(heard: string): boolean {
+  return BACKCHANNEL.has(fold(heard).join(' '))
 }

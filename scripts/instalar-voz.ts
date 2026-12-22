@@ -1,11 +1,9 @@
 // Instala a voz pela linha de comando, pelo mesmo caminho do botão em Ajustes > Voz.
 // O instalador (scripts\instalar.ps1) chama este script com o servidor desligado.
-// Com a voz já instalada, só põe os programas dela em dia com o voz/uv.lock.
 import { createApp } from '../server/app'
 import { loadConfig } from '../server/config'
 import { readNdjson } from '../server/llm/ndjson'
-import { findUv, syncVoicePrograms } from '../server/voz/instalar'
-import { STT_LABELS, type Settings, type VoiceInstallEvent, type VoiceStatus } from '../shared/types'
+import type { VoiceInstallEvent, VoiceStatus } from '../shared/types'
 
 const config = loadConfig()
 const app = createApp(config)
@@ -38,9 +36,7 @@ let code = 0
 try {
   const status = (await (await call('GET', '/api/voz')).json()) as VoiceStatus
   if (status.missing.length === 0) {
-    const uv = findUv()
     console.log('A voz já está instalada.')
-    if (uv) await syncVoicePrograms(uv, config.voiceDir, status.gpu, new AbortController().signal)
   } else {
     let done: VoiceStatus | null = null
     const res = await call('POST', '/api/voz/instalar')
@@ -53,8 +49,7 @@ try {
     if (current) process.stdout.write('\n')
     if (!done) throw new Error('a instalação parou no meio')
     if (done.missing.length) throw new Error(`ainda falta: ${done.missing.join(', ')}`)
-    const settings = (await (await call('GET', '/api/settings')).json()) as Settings
-    console.log(`Voz instalada. Reconhecimento de fala escolhido: ${STT_LABELS[settings.voice.stt]}.`)
+    console.log('Voz instalada e testada.')
   }
 } catch (error) {
   if (current) process.stdout.write('\n')

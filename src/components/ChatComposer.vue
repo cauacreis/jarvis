@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ArrowUp, Crosshair, MapPin, Microscope, Signpost, Square } from 'lucide-vue-next'
-import { LIMITS, QUICK_ACTIONS, QUICK_ACTION_LABELS, type Depth, type QuickAction, type SessionKind } from '@shared/types'
-import { assistantName, preferredDepth, store } from '@/store'
+import { LIMITS, QUICK_ACTIONS, QUICK_ACTION_LABELS, type DepthChoice, type QuickAction, type SessionKind } from '@shared/types'
+import { assistantName, preferredDepth, readAhead, store } from '@/store'
 
 const props = withDefaults(
   defineProps<{
@@ -16,8 +16,8 @@ const props = withDefaults(
   { kind: null, busy: false, disabled: false, placeholder: 'Escreva aqui', autofocus: false },
 )
 const emit = defineEmits<{
-  submit: [payload: { content: string; depth: Depth }]
-  action: [action: QuickAction, depth: Depth]
+  submit: [payload: { content: string; depth: DepthChoice }]
+  action: [action: QuickAction, depth: DepthChoice]
   stop: []
 }>()
 
@@ -29,6 +29,7 @@ const ACTION_HINTS = computed<Record<QuickAction, string>>(() => ({
   onde: 'O que está decidido, o que falta e a próxima pergunta',
 }))
 const DEPTHS = [
+  { value: 'auto', label: 'Automático', hint: 'Conversa rápido e avisa quando a pergunta pede para pensar' },
   { value: 'rapido', label: 'Rápido', hint: 'Responde direto' },
   { value: 'profundo', label: 'Profundo', hint: 'Pensa antes de responder. Demora mais.' },
 ] as const
@@ -40,7 +41,7 @@ const text = computed({
     store.drafts[props.draftKey] = value
   },
 })
-const depth = ref<Depth>(preferredDepth())
+const depth = ref<DepthChoice>(preferredDepth())
 watch(depth, (value) => {
   try {
     localStorage.setItem('jarvis-profundidade', value)
@@ -49,7 +50,7 @@ watch(depth, (value) => {
   }
 })
 const thinking = computed(() => store.status?.thinking ?? false)
-const effectiveDepth = computed<Depth>(() => (thinking.value ? depth.value : 'rapido'))
+const effectiveDepth = computed<DepthChoice>(() => (thinking.value ? depth.value : 'auto'))
 const canSend = computed(() => !props.busy && !props.disabled && text.value.trim().length > 0)
 
 function autosize() {
@@ -58,7 +59,15 @@ function autosize() {
   el.style.height = 'auto'
   el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`
 }
-watch(text, () => void nextTick(autosize))
+watch(text, (value) => {
+  void nextTick(autosize)
+  if (value) prepare()
+})
+
+/** Quem põe o cursor aqui vai escrever: o modelo já adianta a leitura. */
+function prepare() {
+  if (!props.disabled && !props.busy) readAhead(props.draftKey === 'nova' ? null : props.draftKey)
+}
 
 function submit() {
   if (!canSend.value) return
@@ -119,6 +128,7 @@ defineExpose({ focus: () => area.value?.focus() })
         :disabled="disabled"
         :maxlength="LIMITS.message"
         @keydown="onKeydown"
+        @focus="prepare"
       />
       <div class="flex items-center gap-2 px-2 pb-2">
         <p class="hidden pl-2 text-[12px] text-fg-3 sm:block">

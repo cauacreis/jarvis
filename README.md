@@ -9,13 +9,13 @@ Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pe
 - Conduz a conversa por sete etapas: ideia, destino, contexto, terreno, caminhos, arquitetura e consenso.
 - Mantém um dossiê ao lado da conversa, preenchido sozinho. Cada item leva o número da fala de onde saiu, e um clique leva até ela. Você edita, fixa e apaga, e o que você corrigiu não volta.
 - Tem ações rápidas: aprofundar, outros caminhos, atacar a ideia e onde estamos.
-- Responde no modo rápido ou no profundo, em que o modelo pensa antes de responder (quando o modelo sabe pensar).
+- Conversa rápido e avisa quando vai pensar. No automático, percebe quando a pergunta pede análise, diz na hora que vai pensar e responde com mais calma. Você também pode fixar o modo rápido ou o profundo, em que o modelo pensa antes de responder (quando o modelo sabe pensar).
 - Ao encerrar, escreve o documento de consenso: decisão, destino, caminhos descartados, riscos, próximas ações e perguntas em aberto. O documento sai em Markdown ou PDF.
 - Monta o seu perfil com uma conversa de apresentação e com observações sobre o seu jeito de pensar. Cada observação só vale depois que você aprova.
 - Guarda suas avaliações e correções das respostas para o ajuste fino da fase 5.
 - Busca em todas as conversas (Ctrl K), sem ligar para acentos.
 - Exporta e importa conversas entre computadores, e faz cópia de segurança e restauração.
-- Conversa por voz: o botão Ligar abre uma ligação na sessão, com reconhecimento e voz rodando neste computador. Tudo o que foi dito fica salvo na conversa.
+- Conversa por voz: o botão Ligar abre uma ligação na sessão, com reconhecimento e voz rodando neste computador e oito vozes para escolher. Tudo o que foi dito fica salvo na conversa.
 - Lê as peças do computador e mede a velocidade de cada modelo instalado para recomendar o melhor que roda bem nele.
 - Atende pelo nome que você escolher; o padrão é JARVIS.
 
@@ -30,7 +30,7 @@ Funciona no Windows 10 e 11. Precisa de internet só na instalação. O que ele 
 - Liga no Ollama o flash attention e o cache de contexto em 8 bits, com as variáveis de usuário `OLLAMA_FLASH_ATTENTION=1` e `OLLAMA_KV_CACHE_TYPE=q8_0`, e reinicia o Ollama. Isso vale para todo uso do Ollama neste usuário, não só para o JARVIS.
 - Avisa se o Ollama estiver aberto para a rede (`OLLAMA_HOST`).
 - Instala as dependências e monta a interface.
-- Instala a voz, que ocupa cerca de 1,1 GB: os pacotes Python, a voz Kokoro e o reconhecimento Whisper. Com placa NVIDIA, baixa também os pacotes da placa e o Whisper turbo (1,5 GB). Se a voz falhar, o resto funciona, e dá para tentar de novo em Ajustes > Voz.
+- Instala a voz, que baixa cerca de 1,2 GB e ocupa 1,7 GB: os pacotes Python, a voz Pocket TTS e o reconhecimento Parakeet. Ela roda só no processador e deixa a placa de vídeo para o modelo. Se a voz falhar, o resto funciona, e dá para tentar de novo em Ajustes > Voz.
 
 Depois de atualizar o código, o `JARVIS.cmd` percebe a mudança e instala de novo só o que precisa, sem repetir a pergunta. Para mudar de ideia sobre os atalhos, rode o instalador direto.
 
@@ -69,6 +69,15 @@ O perfil e os ajustes não vão nesse arquivo. Para levar tudo, use "Cópia de s
 - As respostas do modelo viram Markdown sem HTML e sem imagens externas, só com links http, https e mailto.
 - A voz roda neste computador: o reconhecimento de voz do navegador não é usado, porque ele manda o áudio para o Google ou a Microsoft. Depois da instalação, a ligação não usa a internet.
 
+## Créditos da voz
+
+Tudo de uso livre, com crédito aos autores:
+
+- Voz: [Pocket TTS](https://github.com/kyutai-labs/pocket-tts), da Kyutai (código MIT, modelo CC BY 4.0).
+- Vozes: George, Charles, Anna, Vera e Azelma vêm do [VCTK](https://datashare.ed.ac.uk/handle/10283/3443) (CC BY 4.0); Stuart e Caro, do [Voice-Zero](https://github.com/OwenTyme/voice-zero), com gravações do LibriVox (CC0); Javert, do [Unmute Voice Donation](https://unmute.sh/voice-donation) (CC0).
+- Reconhecimento: [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), da NVIDIA (CC BY 4.0), convertido e lido pelo [onnx-asr](https://github.com/istupakov/onnx-asr) (MIT).
+- Detecção de fala: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
+
 ## Desenvolvimento
 
 ```powershell
@@ -87,6 +96,7 @@ Variáveis de ambiente:
 - `JARVIS_DATA_DIR`: pasta dos dados. Padrão: `data/`.
 - `OLLAMA_URL`: endereço do Ollama. Padrão: http://127.0.0.1:11434. Recusa endereço que não seja desta máquina.
 - `JARVIS_KEEP_ALIVE`: quanto tempo o modelo fica carregado entre mensagens. Padrão: 30m.
+- `JARVIS_ESPERA_DOSSIE_MS`: num computador lento, de quanto precisa ser a pausa na conversa para o dossiê ser atualizado. Padrão: 45000.
 
 ## Documentos
 

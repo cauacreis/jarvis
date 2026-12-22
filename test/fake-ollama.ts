@@ -1,5 +1,6 @@
 // Um Ollama de mentira para os testes: responde rápido, previsível e registra o
-// que recebeu. Mensagem com "devagar" gera uma resposta lenta, para testar o Parar.
+// que recebeu. Mensagem com "devagar" gera uma resposta lenta, para testar o Parar; com
+// "sem pressa", ele demora para dizer a primeira palavra.
 
 interface Call {
   path: string
@@ -81,6 +82,7 @@ export function startFakeOllama(port = 0): FakeOllama {
       new ReadableStream({
         async start(controller) {
           if (body.think === true) controller.enqueue(line({ message: { role: 'assistant', content: '', thinking: 'Pensando no assunto. ' }, done: false }))
+          if (last.includes('sem pressa')) await Bun.sleep(2500)
           const words = slow ? Array.from({ length: 120 }, () => 'palavra ') : ['Entendi. ', 'Qual é o ', 'seu destino?']
           for (const word of words) {
             if (cancelled || req.signal.aborted) {

@@ -1,4 +1,4 @@
-import type { ChatEvent, ConcludeEvent, ConsensusDocument, Depth, Dossier, Message, QuickAction } from '../../shared/types'
+import type { ChatEvent, ConcludeEvent, ConsensusDocument, Depth, DepthChoice, Dossier, Message, QuickAction } from '../../shared/types'
 import { publicSession, type Repo, type SessionRow } from '../db/repo'
 import type { EventBus } from '../events'
 import { errorMessage, HttpError } from '../http'
@@ -17,6 +17,7 @@ import {
   PROFILE_SCHEMA,
   profilePrompt,
 } from './prompts'
+import { canThink, isSlow, needsThought, paceReminder, resolveDepth, textNotice } from './ritmo'
 import { buildWindow, CHARS_PER_TOKEN, estimateTokens } from './window'
 
 export interface EngineDeps {
@@ -24,13 +25,15 @@ export interface EngineDeps {
   ollama: Ollama
   events: EventBus
   keepAlive: string
+  /** Num computador lento, quanto o dossiê espera depois da resposta. */
+  dossierDelayMs?: number
   log?: (message: string, error?: unknown) => void
 }
 
 export interface ReplyInput {
   mode: 'new' | 'regenerate' | 'edit-last'
   content?: string
-  depth: Depth
+  depth: DepthChoice
   action?: QuickAction | null
   /** Resposta de uma ligação: curta, sem Markdown, e a fala da pessoa veio por voz. */
   voice?: boolean
@@ -49,6 +52,8 @@ export interface ReplyContext {
   userMessage: Message | null
   ctrl: AbortController
   voice: boolean
+  /** A pergunta pede análise: a resposta pode ser mais longa, e quem espera é avisado. */
+  elaborate: boolean
   /**
    * Numa ligação, quando a resposta é cortada: o texto a guardar (só o que foi ou
    * vai ser falado) e se ela conta como interrompida. Texto vazio não é salvo.
@@ -62,13 +67,50 @@ export interface ConcludeContext {
   ctrl: AbortController
 }
 
+/** Modelo pequeno às vezes devolve a resposta anterior inteira: este começo igual já a entrega. */
+const REPEAT_CHARS = 24
+
 const NUM_PREDICT = { rapido: 2048, profundo: 6144 } as const
 /** Na ligação a resposta é curta; o limite só evita um monólogo. */
-const VOICE_PREDICT = 600
+const VOICE_PREDICT = { curta: 500, elaborada: 900 } as const
+/** Num computador lento, quem começou a digitar e desistiu não deixa o dossiê para trás. */
+const POSTPONED_MS = 45_000
+/** Com esta quantidade de mensagens sem entrar no dossiê, ele não espera mais pela pausa. */
+const DOSSIER_BACKLOG = 4
+const BACKLOG_DELAY_MS = 5000
+/** Como uma conversa nova, ainda sem nada: serve para adiantar a leitura da primeira mensagem. */
+const BLANK_SESSION: SessionRow = {
+  id: '',
+  kind: 'ideia',
+  title: '',
+  titleLocked: false,
+  status: 'ativa',
+  phase: 'ideia',
+  profileSeq: 0,
+  createdAt: '',
+  updatedAt: '',
+  messageCount: 0,
+}
 const EXTRACTION_PREDICT = 2048
 const DOCUMENT_PREDICT = 3072
 /** De quantas em quantas falas da pessoa o perfil é relido. */
 const PROFILE_EVERY = { ideia: 10, apresentacao: 3 } as const
+
+/** Espera que acaba antes se o sinal for abortado. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done)
+  })
+}
+
+const sameStart = (text: string) => normalize(text).slice(0, 400)
 
 /**
  * O motor da conversa: uma resposta por vez em cada sessão e, depois de cada
@@ -86,6 +128,10 @@ export class Engine {
    */
   private inCall = new Set<string>()
   private deferred = new Map<string, boolean>()
+  /** A leitura antecipada em andamento, e qual leitura já está guardada no Ollama. */
+  private warming: { key: string; sessionId: string; ctrl: AbortController; done: Promise<void> } | null = null
+  private warm: string | null = null
+  private postponed = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(private readonly d: EngineDeps) {}
 
@@ -128,6 +174,9 @@ export class Engine {
   stopAll() {
     for (const ctrl of this.generating.values()) ctrl.abort()
     for (const ctrl of this.background.values()) ctrl.abort()
+    this.warming?.ctrl.abort()
+    for (const timer of this.postponed.values()) clearTimeout(timer)
+    this.postponed.clear()
   }
 
   private async modelSetup(): Promise<ModelSetup> {
@@ -165,14 +214,20 @@ export class Engine {
     try {
       const setup = await this.modelSetup()
       this.cancelBackground(sessionId)
+      this.settle(sessionId)
+      // A leitura antecipada desta conversa continua: é o começo da própria resposta.
+      if (this.warming && this.warming.sessionId !== sessionId) this.warming.ctrl.abort()
       const messages = repo.listMessages(sessionId)
+      const asked = input.mode === 'regenerate' ? messages.findLast((m) => m.role === 'user') : null
+      const elaborate = needsThought(input.content ?? asked?.content ?? '', input.action ?? asked?.action ?? null)
+      const depth = resolveDepth(input.depth, elaborate, !!thinkParam(setup.details, 'profundo') && canThink(repo.getSettings(), !!input.voice))
       let userMessage: Message | null = null
       if (input.mode === 'new') {
         userMessage = repo.insertMessage({
           sessionId,
           role: 'user',
           content: input.content ?? '',
-          depth: input.depth,
+          depth,
           action: input.action ?? null,
           via: input.voice ? 'voz' : 'texto',
         })
@@ -185,9 +240,17 @@ export class Engine {
         const lastUser = messages.findLast((m) => m.role === 'user')
         if (!lastUser) throw new HttpError(409, 'Não há mensagem para editar.')
         repo.truncateAfter(sessionId, lastUser.seq)
-        userMessage = repo.updateMessage(lastUser.id, { content: input.content ?? '', depth: input.depth, action: null })
+        userMessage = repo.updateMessage(lastUser.id, { content: input.content ?? '', depth, action: null })
       }
-      return { sessionId, setup, depth: input.depth, userMessage, ctrl, voice: input.voice ?? false }
+      return {
+        sessionId,
+        setup,
+        depth,
+        userMessage,
+        ctrl,
+        voice: input.voice ?? false,
+        elaborate: elaborate || depth === 'profundo',
+      }
     } catch (error) {
       this.unlock(sessionId, ctrl)
       throw error
@@ -223,25 +286,63 @@ export class Engine {
 
     try {
       const session = repo.getSession(sessionId) as SessionRow
-      yield { type: 'start', userMessage: ctx.userMessage, assistantSeq: repo.nextSeq(sessionId) }
-      const request = this.buildChat(session, setup, depth, ctx.voice)
-      for await (const chunk of this.d.ollama.chat({
-        ...request,
-        model: setup.model,
-        keepAlive: this.d.keepAlive,
-        signal: ctrl.signal,
-      })) {
-        if (chunk.thinking) {
-          thinking += chunk.thinking
-          yield { type: 'thinking', text: chunk.thinking }
+      yield {
+        type: 'start',
+        userMessage: ctx.userMessage,
+        assistantSeq: repo.nextSeq(sessionId),
+        // Na ligação, quem avisa é a voz.
+        notice: ctx.elaborate && !ctx.voice ? textNotice() : null,
+      }
+      const request = this.buildChat(session, setup, depth, ctx.voice, ctx.elaborate)
+      this.warm = null
+      const previous = sameStart(repo.listMessages(sessionId).findLast((m) => m.role === 'assistant')?.content ?? '')
+      for (let retried = false; ; retried = true) {
+        // Enquanto o começo for igual ao da resposta anterior, nada é mostrado nem falado.
+        let held = ''
+        let holding = !retried && previous.length >= REPEAT_CHARS
+        let repeated = false
+        const attempt = new AbortController()
+        for await (const chunk of this.d.ollama.chat({
+          ...request,
+          model: setup.model,
+          keepAlive: this.d.keepAlive,
+          signal: AbortSignal.any([ctrl.signal, attempt.signal]),
+        })) {
+          if (chunk.thinking) {
+            thinking += chunk.thinking
+            yield { type: 'thinking', text: chunk.thinking }
+          }
+          if (chunk.content) {
+            held += chunk.content
+            const start = sameStart(held)
+            holding = holding && previous.startsWith(start)
+            if (holding && start.length >= REPEAT_CHARS) {
+              repeated = true
+              break
+            }
+            if (!holding) {
+              content += held
+              yield { type: 'content', text: held }
+              held = ''
+            }
+          }
+          if (chunk.done) {
+            stats = { promptTokens: chunk.promptEvalCount, outputTokens: chunk.evalCount, doneReason: chunk.doneReason }
+          }
         }
-        if (chunk.content) {
-          content += chunk.content
-          yield { type: 'content', text: chunk.content }
+        if (!repeated) {
+          if (held) {
+            content += held
+            yield { type: 'content', text: held }
+          }
+          break
         }
-        if (chunk.done) {
-          stats = { promptTokens: chunk.promptEvalCount, outputTokens: chunk.evalCount, doneReason: chunk.doneReason }
-        }
+        attempt.abort()
+        thinking = ''
+        // Pedir "não repita" não adianta: ele lê o pedido em voz alta. Sem ver a resposta
+        // anterior, não tem o que copiar.
+        const copied = request.messages.findLastIndex((m) => m.role === 'assistant')
+        if (copied >= 0) request.messages.splice(copied, 1)
       }
       if (!content.trim()) {
         yield {
@@ -265,7 +366,7 @@ export class Engine {
     }
   }
 
-  private buildChat(session: SessionRow, setup: ModelSetup, depth: Depth, voice = false) {
+  private buildChat(session: SessionRow, setup: ModelSetup, depth: Depth, voice = false, elaborate = false) {
     const repo = this.d.repo()
     const settings = repo.getSettings()
     const { dossier } = repo.getDossier(session.id)
@@ -286,18 +387,16 @@ export class Engine {
       if (m.role !== 'user') return { role: m.role, content: m.content }
       const before = stored[i - 1]
       const cut = before?.role === 'assistant' && before.via === 'voz' && before.interrupted
-      return { role: m.role, content: cut ? `${INTERRUPTED_NOTE} ${expandUserContent(m)}` : expandUserContent(m) }
+      const asked = cut ? `${INTERRUPTED_NOTE} ${expandUserContent(m)}` : expandUserContent(m)
+      // Modelo pequeno esquece a regra do começo do prompt, então ela vai junto de cada
+      // fala. Em todas, e sempre igual: assim o Ollama reaproveita a leitura da conversa.
+      const reminder = paceReminder(i === stored.length - 1 ? { ...m, depth } : m)
+      return { role: m.role, content: reminder ? `${asked}\n\n${reminder}` : asked }
     })
-    // Modelo pequeno esquece a regra do começo do prompt: na ligação, ela vai de
-    // novo junto da fala. Só na última, para o resto da conversa seguir igual no
-    // Ollama e a leitura dela ser reaproveitada.
-    const last = history.at(-1)
-    if (voice && last?.role === 'user') {
-      last.content = `${last.content}\n\n[Ligação: responda em até quatro frases curtas, sem listas nem títulos.]`
-    }
     const think = thinkParam(setup.details, depth)
     const thinkingOn = think !== undefined && think !== false
-    const numPredict = voice ? VOICE_PREDICT : NUM_PREDICT[depth]
+    const thinkingRoom = thinkingOn ? NUM_PREDICT.profundo - NUM_PREDICT.rapido : 0
+    const numPredict = voice ? VOICE_PREDICT[elaborate ? 'elaborada' : 'curta'] + thinkingRoom : NUM_PREDICT[depth]
     const reserve = Math.min(numPredict, Math.floor(setup.numCtx / 2))
     const { messages } = buildWindow(system, history, setup.numCtx, reserve)
     return {
@@ -308,23 +407,64 @@ export class Engine {
   }
 
   /**
-   * Faz o Ollama ler a conversa antes da primeira fala da ligação. A leitura fica
-   * guardada e a primeira resposta começa bem mais rápido, sobretudo sem placa.
+   * Faz o Ollama ler a conversa antes da próxima fala. A leitura fica guardada, e a
+   * resposta começa bem mais rápido, sobretudo sem placa de vídeo. Sem sessão, lê o
+   * começo de uma conversa nova.
    */
-  async warmup(sessionId: string) {
-    const repo = this.d.repo()
-    const session = repo.getSession(sessionId)
-    if (!session || this.generating.has(sessionId)) return
+  async warmup(sessionId: string | null, voice = false): Promise<void> {
+    const session = sessionId ? this.d.repo().getSession(sessionId) : BLANK_SESSION
+    if (!session || session.status === 'concluida' || this.generating.size) return
     const setup = await this.modelSetup()
-    const request = this.buildChat(session, setup, 'rapido', true)
-    for await (const _chunk of this.d.ollama.chat({
-      ...request,
-      model: setup.model,
-      options: { ...request.options, num_predict: 1 },
-      keepAlive: this.d.keepAlive,
-    })) {
-      // só a leitura importa
+    const request = this.buildChat(session, setup, 'rapido', voice)
+    const key = `${setup.model}:${setup.numCtx}:${Bun.hash(JSON.stringify(request.messages))}`
+    if (this.warm === key || this.generating.size) return
+    if (this.warming?.key === key) return this.warming.done
+    this.warming?.ctrl.abort()
+    const ctrl = new AbortController()
+    const read = async () => {
+      for await (const _chunk of this.d.ollama.chat({
+        ...request,
+        model: setup.model,
+        options: { ...request.options, num_predict: 1 },
+        keepAlive: this.d.keepAlive,
+        signal: ctrl.signal,
+      })) {
+        // só a leitura importa
+      }
+      this.warm = key
     }
+    const entry = { key, sessionId: session.id, ctrl, done: Promise.resolve() }
+    this.warming = entry
+    entry.done = read().finally(() => {
+      if (this.warming === entry) this.warming = null
+    })
+    return entry.done
+  }
+
+  /** A pessoa começou a digitar: a conversa é lida agora, e não depois do envio. */
+  readAhead(sessionId: string | null) {
+    if (this.generating.size || this.inCall.size) return
+    if (sessionId && this.background.has(sessionId)) {
+      // Com placa de vídeo o dossiê termina logo, e a conversa é relida em seguida.
+      if (!isSlow(this.d.repo().getSettings())) return
+      this.cancelBackground(sessionId)
+      this.settle(sessionId)
+      this.postponed.set(
+        sessionId,
+        setTimeout(() => {
+          this.postponed.delete(sessionId)
+          if (!this.generating.has(sessionId)) this.scheduleBackground(sessionId)
+        }, POSTPONED_MS),
+      )
+    }
+    void this.warmup(sessionId).catch((error: unknown) => {
+      if (!isAbortError(error)) this.d.log?.('falha ao adiantar a leitura', error)
+    })
+  }
+
+  private settle(sessionId: string) {
+    clearTimeout(this.postponed.get(sessionId))
+    this.postponed.delete(sessionId)
   }
 
   // Segundo plano: dossiê e perfil
@@ -337,15 +477,31 @@ export class Engine {
     this.cancelBackground(sessionId)
     const ctrl = new AbortController()
     this.background.set(sessionId, ctrl)
-    void this.runBackground(sessionId, ctrl.signal, opts.forceDossier ?? false).finally(() => {
-      if (this.background.get(sessionId) === ctrl) this.background.delete(sessionId)
-    })
+    void this.runBackground(sessionId, ctrl.signal, opts.forceDossier ?? false)
+      .finally(() => {
+        if (this.background.get(sessionId) === ctrl) this.background.delete(sessionId)
+      })
+      // O dossiê usou o mesmo modelo e apagou a leitura da conversa: refaz enquanto a pessoa lê.
+      .then(() => (ctrl.signal.aborted || this.inCall.size ? undefined : this.warmup(sessionId)))
+      .catch((error: unknown) => {
+        if (!isAbortError(error)) this.d.log?.('falha ao adiantar a leitura', error)
+      })
   }
 
   private async runBackground(sessionId: string, signal: AbortSignal, forceDossier: boolean) {
     const repo = this.d.repo()
     const session = repo.getSession(sessionId)
     if (!session) return
+    // Computador lento: o dossiê usa o mesmo modelo, e depois dele a conversa inteira precisa
+    // ser relida. Então a conversa fica lida logo após a resposta, e o dossiê espera uma pausa.
+    if (!forceDossier && this.d.dossierDelayMs && isSlow(repo.getSettings())) {
+      while (this.generating.has(sessionId) && !signal.aborted) await pause(50, signal)
+      await this.warmup(sessionId).catch(() => {})
+      const backlog = repo.countUserMessagesAfter(sessionId, repo.getDossier(sessionId).throughSeq)
+      await pause(backlog >= DOSSIER_BACKLOG ? Math.min(BACKLOG_DELAY_MS, this.d.dossierDelayMs) : this.d.dossierDelayMs, signal)
+      if (signal.aborted) return
+    }
+    this.warm = null
     try {
       if (session.kind === 'ideia') await this.updateDossier(sessionId, signal, forceDossier)
       if (repo.countUserMessagesAfter(sessionId, session.profileSeq) >= PROFILE_EVERY[session.kind]) {

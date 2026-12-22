@@ -87,7 +87,11 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 **Fase 1: núcleo, construída primeiro**
 
 - Resposta aparecendo em tempo real; parar, refazer e editar a última mensagem
-- Profundidade por mensagem: Rápido ou Profundo (o modelo pensa antes de responder)
+- Profundidade por mensagem: Automático, Rápido ou Profundo (o modelo pensa antes de responder)
+- Ritmo de conversa: ninguém fica olhando para o silêncio
+  - No Automático, regras simples dizem se a pergunta pede análise, sem gastar o modelo com isso. Se pede, o JARVIS avisa na hora que vai pensar e responde com mais calma; se não, responde curto
+  - Pensar antes de responder só entra sozinho onde cabe na conversa: pela velocidade medida, até 30 s no texto e 12 s na ligação. Em computador mais lento, ele avisa e responde direto
+  - Leitura antecipada: quando você começa a digitar, o modelo já lê a conversa. Num computador lento, o dossiê espera uma pausa de 45 s, ou quatro mensagens juntarem: ele usa o mesmo modelo e atrasaria a próxima resposta
 - Etapas e dossiê ao vivo, editável, com o rastro de cada item
 - Perfil do seu jeito de pensar: conversa de apresentação, observações que você aprova, página Você
 - Sessões salvas no seu computador: lista, busca, renomear, arquivar e excluir
@@ -105,12 +109,14 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 
 - Botão Ligar em cada sessão. Você fala, ele transcreve e responde falando. A voz começa na primeira frase, sem esperar a resposta inteira; a primeira frase longa é cortada numa vírgula para começar antes.
 - Tudo fica salvo na sessão, com a marca de microfone. O dossiê e o perfil são atualizados quando a ligação termina.
-- Mãos livres: percebe sozinho que você terminou, com 0,8 s de silêncio, ou 2 s se a frase ficou em aberto (terminando em vírgula, "e", "mas", "que"). Aperte para falar: fala só enquanto segura o espaço, melhor com barulho em volta.
-- Falar por cima interrompe: a voz pausa na hora e a síntese espera. Se era barulho, a voz continua. Se era fala, fica salvo só o trecho que você ouviu, e a sua fala chega ao modelo marcada como interrupção. Se você volta a falar antes de ouvir qualquer coisa da resposta, as duas falas viram uma só. O eco da própria voz é reconhecido e ignorado.
-- Na ligação, o prompt pede até quatro frases, sem Markdown, e a resposta falada para em cinco frases ou 75 palavras.
-- Ouvir: o Silero VAD detecta a fala e o faster-whisper transcreve (small no processador, large-v3-turbo com placa NVIDIA). O teste da instalação escolhe o mais preciso que transcreve em até 2 s. Um filtro descarta as frases que o Whisper inventa no silêncio.
-- Falar: Kokoro-82M (Apache 2.0) em ONNX, com as vozes pt-BR Dora, Alex e Santa e velocidade ajustável. O Qwen3-TTS fica para comparar de ouvido na máquina nova.
-- Tudo local: um serviço em Python, gerenciado pelo uv, que o servidor liga como processo filho e com quem conversa pela entrada e saída padrão, sem porta de rede. Os modelos são baixados uma vez, na instalação (GitHub e Hugging Face, com conferência do SHA-256 no Kokoro); durante a ligação nada sai do computador. Não uso o reconhecimento de voz do Chrome ou do Edge, que envia o áudio para servidores do Google ou da Microsoft.
+- Ele reage como gente: "deixa eu pensar nisso um instante" quando a pergunta pede análise, "tá, um segundo" se nada saiu em 1,3 s, "ainda estou pensando" se a espera se alonga. As frases variam, ficam prontas de antemão e não são salvas na conversa.
+- Mãos livres: percebe sozinho que você terminou, com 0,64 s de silêncio, 0,9 s se a frase não soou terminada ou 1,8 s se ficou em aberto (terminando em vírgula, "e", "mas", "que"). Aperte para falar: fala só enquanto segura o espaço, melhor com barulho em volta.
+- Falar por cima interrompe: a voz pausa na hora e a síntese espera. Se era barulho, a voz continua. Se era fala, fica salvo só o trecho que você ouviu, e a sua fala chega ao modelo marcada como interrupção. Se você volta a falar antes de ouvir qualquer coisa da resposta, as duas falas viram uma só. O eco da própria voz é reconhecido e ignorado, e quem só acompanha ("uhum", "tá bom") não interrompe.
+- Na ligação, o modelo recebe o pedido de até três frases, ou oito quando a pergunta pede análise, sem Markdown. A resposta falada para em cinco frases ou 70 palavras, ou em oito frases ou 110 palavras.
+- Ouvir: o Silero VAD detecta a fala e o Parakeet TDT v3 transcreve, preso ao português, em décimos de segundo. Enquanto você fala, o que já deu para entender aparece na tela.
+- Falar: Pocket TTS, com oito vozes e velocidade ajustável. O som sai em fluxo, antes de a frase estar inteira; se um pedaço atrasar, a folga cresce sozinha para a voz não engasgar.
+- A voz roda só no processador, também na máquina com placa: a placa fica para o modelo.
+- Tudo local: um serviço em Python, gerenciado pelo uv, que o servidor liga como processo filho e com quem conversa pela entrada e saída padrão, sem porta de rede. Os modelos são baixados uma vez, na instalação (Hugging Face, com versão fixa e SHA-256 conferido em cada arquivo); durante a ligação nada sai do computador. Não uso o reconhecimento de voz do Chrome ou do Edge, que envia o áudio para servidores do Google ou da Microsoft.
 
 **Fase 3: suas fontes (pastas, repositórios e Drive)**
 

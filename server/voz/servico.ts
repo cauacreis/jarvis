@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { SttModel, VoiceState } from '../../shared/types'
+import { VOICES, type VoiceState } from '../../shared/types'
 import { decodeJson, encodeFrame, encodeJson, FrameReader, splitSpeech } from './protocolo'
 
 // O processo Python que ouve e fala (voz/servico.py). Sobe na primeira ligação,
@@ -8,15 +9,7 @@ import { decodeJson, encodeFrame, encodeJson, FrameReader, splitSpeech } from '.
 // devolver a memória.
 
 export type VoiceEvent =
-  | {
-      ev: 'pronto'
-      stt: SttModel
-      dispositivo: 'cpu' | 'cuda'
-      vozes: string[]
-      parciais: boolean
-      segundosCarga: number
-      segundosTranscricaoVazia: number
-    }
+  | { ev: 'pronto'; vozes: string[]; segundosCarga: number }
   | { ev: 'fala_inicio'; durante_voz: boolean }
   | { ev: 'fala_pausa' }
   | { ev: 'fala_aberta' }
@@ -24,10 +17,11 @@ export type VoiceEvent =
   | { ev: 'parcial'; texto: string }
   | { ev: 'final'; texto: string; segundosFala: number; segundosTranscricao: number }
   | { ev: 'descartado'; motivo: 'curta' | 'ruido'; texto?: string }
-  | { ev: 'voz_inicio'; id: number; taxa: number; segundos: number; gasto: number }
-  | { ev: 'voz_fim'; id: number }
+  | { ev: 'voz_inicio'; id: number; taxa: number; gasto: number }
+  | { ev: 'voz_fim'; id: number; segundos: number; gasto: number }
   | { ev: 'voz_erro'; id: number; mensagem: string }
   | { ev: 'erro'; mensagem: string; fatal?: boolean }
+  /** Um pedaço da frase; ela acaba no voz_fim. */
   | { ev: 'audio'; id: number; pcm: Uint8Array }
   | { ev: 'saiu'; codigo: number | null }
 
@@ -47,14 +41,43 @@ export function voicePaths(dir: string): VoicePaths {
   }
 }
 
-export const KOKORO_FILES = ['kokoro-v1.0.onnx', 'voices-v1.0.bin'] as const
+/** Muda quando o voz/uv.lock muda: aí os programas precisam ser atualizados. */
+function programsSignature(paths: VoicePaths): string {
+  try {
+    return createHash('sha256').update(readFileSync(join(paths.dir, 'uv.lock'), 'utf8').replace(/\r\n/g, '\n')).digest('hex')
+  } catch {
+    return 'sem-trava'
+  }
+}
 
-/** O que falta para a voz funcionar com este modelo de reconhecimento. */
-export function missingParts(paths: VoicePaths, stt: SttModel): string[] {
+const programsStamp = (paths: VoicePaths) => join(paths.dir, '.venv', '.jarvis-programas')
+
+export function markPrograms(paths: VoicePaths) {
+  writeFileSync(programsStamp(paths), programsSignature(paths))
+}
+
+function programsReady(paths: VoicePaths): boolean {
+  try {
+    return existsSync(paths.python) && readFileSync(programsStamp(paths), 'utf8') === programsSignature(paths)
+  } catch {
+    return false
+  }
+}
+
+/** O que falta para a voz funcionar. */
+export function missingParts(paths: VoicePaths): string[] {
+  const has = (...parts: string[]) => existsSync(join(paths.models, ...parts))
   const missing: string[] = []
-  if (!existsSync(paths.python)) missing.push('programas')
-  if (KOKORO_FILES.some((f) => !existsSync(join(paths.models, f)))) missing.push('voz')
-  if (!existsSync(join(paths.models, `whisper-${stt}`, 'model.bin'))) missing.push('reconhecimento')
+  if (!programsReady(paths)) missing.push('programas')
+  if (!has('pocket', 'model.safetensors') || !has('pocket', 'tokenizer.json') || !VOICES.every((v) => has('pocket', 'vozes', `${v}.safetensors`))) {
+    missing.push('voz')
+  }
+  if (
+    !has('silero-vad.onnx') ||
+    !['encoder-model.int8.onnx', 'decoder_joint-model.int8.onnx', 'vocab.txt', 'config.json'].every((f) => has('parakeet', f))
+  ) {
+    missing.push('reconhecimento')
+  }
   return missing
 }
 
@@ -71,7 +94,6 @@ export class VoiceService {
   private users = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private stderrTail: string[] = []
-  private runningStt: SttModel | null = null
   private lastError: string | null = null
 
   constructor(
@@ -118,18 +140,17 @@ export class VoiceService {
     this.idleTimer = setTimeout(() => this.stop(), IDLE_STOP_MS)
   }
 
-  start(stt: SttModel): Promise<Extract<VoiceEvent, { ev: 'pronto' }>> {
-    if (this.ready && this.proc && this.runningStt === stt) return Promise.resolve(this.ready)
-    if (this.starting && this.runningStt === stt) return this.starting
+  start(): Promise<Extract<VoiceEvent, { ev: 'pronto' }>> {
+    if (this.ready && this.proc) return Promise.resolve(this.ready)
+    if (this.starting) return this.starting
     if (this.proc) this.stop()
-    const missing = missingParts(this.paths, stt)
+    const missing = missingParts(this.paths)
     if (missing.length) return Promise.reject(new Error('A voz ainda não está instalada.'))
 
     this.lastError = null
-    this.runningStt = stt
     this.stderrTail = []
     const proc = Bun.spawn(
-      [this.paths.python, '-I', '-X', 'utf8', this.paths.script, '--modelos', this.paths.models, '--stt', stt],
+      [this.paths.python, '-I', '-X', 'utf8', this.paths.script, '--modelos', this.paths.models],
       {
         cwd: this.paths.dir,
         stdin: 'pipe',

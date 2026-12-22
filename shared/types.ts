@@ -18,6 +18,9 @@ export function isPhase(value: unknown): value is Phase {
 export type SessionKind = 'ideia' | 'apresentacao'
 export type SessionStatus = 'ativa' | 'arquivada' | 'concluida'
 export type Depth = 'rapido' | 'profundo'
+/** O que a pessoa escolhe. Em "auto", o assistente pensa antes só quando a pergunta pede. */
+export const DEPTH_CHOICES = ['auto', 'rapido', 'profundo'] as const
+export type DepthChoice = (typeof DEPTH_CHOICES)[number]
 
 export const QUICK_ACTIONS = ['aprofundar', 'caminhos', 'atacar', 'onde'] as const
 export type QuickAction = (typeof QUICK_ACTIONS)[number]
@@ -179,24 +182,29 @@ export const CONTEXT_SIZES = [4096, 8192, 16384, 32768, 65536, 131072] as const
 
 // Voz
 
-/** Modelos de reconhecimento de fala, do mais preciso ao mais leve. */
-export const STT_MODELS = ['large-v3-turbo', 'small', 'base'] as const
-export type SttModel = (typeof STT_MODELS)[number]
-export const STT_LABELS: Record<SttModel, string> = {
-  'large-v3-turbo': 'Mais preciso',
-  small: 'Equilibrado',
-  base: 'Mais leve',
-}
-/** Tamanho aproximado do download de cada um, em MB. */
-export const STT_SIZES_MB: Record<SttModel, number> = { 'large-v3-turbo': 1550, small: 465, base: 140 }
-export const VOICES = ['pf_dora', 'pm_alex', 'pm_santa'] as const
+/** Escolhidas entre 27 por medição: clareza, sotaque, melodia e nenhuma frase cortada. */
+export const VOICES = ['javert', 'george', 'stuart_bell', 'charles', 'anna', 'caro_davy', 'vera', 'azelma'] as const
 export type VoiceName = (typeof VOICES)[number]
-export const VOICE_LABELS: Record<VoiceName, string> = { pf_dora: 'Dora', pm_alex: 'Alex', pm_santa: 'Santa' }
+export const VOICE_LABELS: Record<VoiceName, string> = {
+  javert: 'Javert',
+  george: 'George',
+  stuart_bell: 'Stuart',
+  charles: 'Charles',
+  anna: 'Anna',
+  caro_davy: 'Caro',
+  vera: 'Vera',
+  azelma: 'Azelma',
+}
+export const VOICE_GROUPS: { label: string; voices: VoiceName[] }[] = [
+  { label: 'Masculinas', voices: ['javert', 'george', 'stuart_bell', 'charles'] },
+  { label: 'Femininas', voices: ['anna', 'caro_davy', 'vera', 'azelma'] },
+]
+/** O que a instalação da voz baixa, em MB: programas, voz e reconhecimento de fala. */
+export const VOICE_DOWNLOAD_MB = 1200
 export type CallMode = 'maos-livres' | 'aperte'
 export type VoiceState = 'parado' | 'iniciando' | 'pronto' | 'erro'
 
 export interface VoiceSettings {
-  stt: SttModel
   voice: VoiceName
   /** Velocidade da fala, de 0,8 a 1,3. */
   speed: number
@@ -209,10 +217,12 @@ export type CallState = 'preparando' | 'ouvindo' | 'escutando' | 'transcrevendo'
 /** Do servidor para a tela, na ligação (o áudio da voz vai em mensagens binárias). */
 export type CallServerMessage =
   | { type: 'estado'; estado: CallState }
-  | { type: 'pronto'; stt: SttModel; dispositivo: 'cpu' | 'cuda'; parciais: boolean }
+  | { type: 'pronto' }
   | { type: 'parcial'; texto: string }
   | { type: 'chat'; event: ChatEvent }
-  | { type: 'fala'; id: number; texto: string; taxa: number; segundos: number }
+  /** Uma frase vai começar a chegar, em vários pedaços de áudio, e depois acabou de chegar. */
+  | { type: 'fala'; id: number; texto: string }
+  | { type: 'fala-fim'; id: number }
   | { type: 'pausar' }
   | { type: 'continuar' }
   | { type: 'calar' }
@@ -237,8 +247,6 @@ export interface VoiceStatus {
   /** O instalador do Python (uv) foi encontrado neste computador. */
   canInstall: boolean
   installing: boolean
-  installedStt: SttModel[]
-  gpu: boolean
 }
 
 export type VoiceInstallEvent =
@@ -351,7 +359,8 @@ export interface ProfileData {
 
 /** Eventos da resposta em stream (NDJSON). */
 export type ChatEvent =
-  | { type: 'start'; userMessage: Message | null; assistantSeq: number }
+  /** "notice" é a reação imediata de quem vai pensar antes de responder; não fica salva. */
+  | { type: 'start'; userMessage: Message | null; assistantSeq: number; notice: string | null }
   | { type: 'thinking'; text: string }
   | { type: 'content'; text: string }
   | { type: 'ping' }

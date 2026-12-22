@@ -9,6 +9,8 @@ export interface Config {
   ollamaUrl: string
   /** Mantém o modelo carregado entre uma mensagem e outra. */
   keepAlive: string
+  /** Num computador lento, quanto o dossiê espera depois da resposta: quem responde logo não paga por ele. */
+  dossierDelayMs: number
   dev: boolean
   /** Origens extras aceitas: só o servidor do Vite, em desenvolvimento. */
   devOrigins: string[]
@@ -30,11 +32,12 @@ export function loadConfig(env: Record<string, string | undefined> = Bun.env): C
   const dev = env.JARVIS_DEV === '1'
   return {
     port,
-    dataDir: resolve(env.JARVIS_DATA_DIR ?? join(ROOT, 'data')),
+    dataDir: resolve(env.JARVIS_DATA_DIR || join(ROOT, 'data')),
     distDir: join(ROOT, 'dist'),
-    voiceDir: resolve(env.JARVIS_VOZ_DIR ?? join(ROOT, 'voz')),
+    voiceDir: resolve(env.JARVIS_VOZ_DIR || join(ROOT, 'voz')),
     ollamaUrl,
     keepAlive: env.JARVIS_KEEP_ALIVE ?? '30m',
+    dossierDelayMs: Number(env.JARVIS_ESPERA_DOSSIE_MS ?? 45_000) || 0,
     dev,
     devOrigins: dev ? ['http://127.0.0.1:5173', 'http://localhost:5173'] : [],
   }

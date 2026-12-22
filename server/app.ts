@@ -2,6 +2,7 @@ import type { Server, ServerWebSocket, WebSocketHandler } from 'bun'
 import { mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join, normalize as normalizePath, sep } from 'node:path'
 import {
+  DEPTH_CHOICES,
   CONTEXT_SIZES,
   DEFAULT_ASSISTANT_NAME,
   DOSSIER_SECTIONS,
@@ -10,7 +11,6 @@ import {
   PROFILE_KINDS,
   QUICK_ACTION_LABELS,
   QUICK_ACTIONS,
-  STT_MODELS,
   VOICES,
   type DossierEdit,
   type HardwareInfo,
@@ -57,7 +57,8 @@ import { isAbortError, Ollama, OllamaError } from './llm/ollama'
 import { measureModel, recommend } from './llm/speed'
 import { EXTRACTION_SAMPLING, pickTier, qualityRank, samplingFor, thinkParam, tierModels } from './llm/tiers'
 import { checkRequest, createGuard, withSecurityHeaders } from './security'
-import { cleanPartial, findUv, installedStt, installVoice } from './voz/instalar'
+import { cleanPartial, findUv, installVoice } from './voz/instalar'
+import { speakable } from './voz/fala'
 import { Call } from './voz/ligacao'
 import { missingParts, VoiceService, voicePaths } from './voz/servico'
 
@@ -156,7 +157,7 @@ export function createApp(config: Config, log: Log = defaultLog): App {
   let repo = new Repo(db)
   const ollama = new Ollama(config.ollamaUrl)
   const events = new EventBus()
-  const engine = new Engine({ repo: () => repo, ollama, events, keepAlive: config.keepAlive, log })
+  const engine = new Engine({ repo: () => repo, ollama, events, keepAlive: config.keepAlive, dossierDelayMs: config.dossierDelayMs, log })
   const guard = createGuard(config.port, config.devOrigins, ['/api/restore'])
   const router = new Router()
 
@@ -179,17 +180,14 @@ export function createApp(config: Config, log: Log = defaultLog): App {
   let activeCall: { call: Call; ws: ServerWebSocket<CallSocketData> } | null = null
   cleanPartial(voicePathsAll)
 
-  async function voiceStatus(): Promise<VoiceStatus> {
-    const hw = await hardware()
+  function voiceStatus(): VoiceStatus {
     const info = voice.info()
     return {
       state: info.state,
-      missing: missingParts(voicePathsAll, repo.getSettings().voice.stt),
+      missing: missingParts(voicePathsAll),
       error: info.error,
       canInstall: findUv() !== null,
       installing: installingVoice !== null,
-      installedStt: installedStt(voicePathsAll),
-      gpu: hw.gpus.some((g) => g.vendor === 'nvidia' && !g.integrated),
     }
   }
 
@@ -237,7 +235,7 @@ export function createApp(config: Config, log: Log = defaultLog): App {
       modelInstalled,
       thinking,
       pendingProfile: repo.countProfile('proposto'),
-      voiceInstalled: missingParts(voicePathsAll, settings.voice.stt).length === 0,
+      voiceInstalled: missingParts(voicePathsAll).length === 0,
     }
     return json(status)
   })
@@ -393,13 +391,12 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     return ndjson(run(), () => ctrl.abort())
   })
 
-  router.get('/api/voz', async () => json(await voiceStatus()))
+  router.get('/api/voz', () => json(voiceStatus()))
 
   router.post('/api/voz/instalar', async (req) => {
     await readJson(req)
     if (installingVoice) throw new HttpError(409, 'A voz já está sendo instalada.')
     if (activeCall) throw new HttpError(409, 'Encerre a ligação antes de instalar a voz.')
-    const status = await voiceStatus()
     const ctrl = new AbortController()
     installingVoice = ctrl
     async function* run(): AsyncGenerator<VoiceInstallEvent> {
@@ -407,12 +404,10 @@ export function createApp(config: Config, log: Log = defaultLog): App {
         voice.stop()
         yield* installVoice({
           paths: voicePathsAll,
-          gpu: status.gpu,
           signal: ctrl.signal,
-          onChosen: (stt) => repo.updateSettings({ voice: { ...repo.getSettings().voice, stt } }),
         })
         installingVoice = null
-        yield { type: 'done', status: await voiceStatus() }
+        yield { type: 'done', status: voiceStatus() }
       } catch (error) {
         if (!isAbortError(error)) yield { type: 'error', message: errorMessage(error) }
       } finally {
@@ -423,6 +418,16 @@ export function createApp(config: Config, log: Log = defaultLog): App {
   })
 
   let sampleCount = 0
+  // A pessoa vai ligar: a voz começa a carregar antes do clique.
+  router.post('/api/voz/preparar', async (req) => {
+    await readJson(req)
+    if (!activeCall && !installingVoice && !missingParts(voicePathsAll).length) {
+      voice.acquire()
+      void voice.start().catch((error: unknown) => log('falha ao preparar a voz', error)).finally(() => voice.release())
+    }
+    return json({ ok: true })
+  })
+
   router.post('/api/voz/amostra', async (req) => {
     const body = await readJson(req)
     const settings = repo.getSettings()
@@ -430,10 +435,10 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     const speed = body.velocidade !== undefined ? Number(body.velocidade) : settings.voice.speed
     if (!Number.isFinite(speed) || speed < 0.8 || speed > 1.3) throw new HttpError(400, 'Velocidade da fala inválida.')
     if (activeCall) throw new HttpError(409, 'Durante a ligação, a amostra fica para depois.')
-    if (missingParts(voicePathsAll, settings.voice.stt).length) throw new HttpError(409, 'A voz ainda não está instalada.')
+    if (missingParts(voicePathsAll).length) throw new HttpError(409, 'A voz ainda não está instalada.')
     voice.acquire()
     try {
-      await voice.start(settings.voice.stt)
+      await voice.start()
       const id = 1_000_000 + (sampleCount++ % 1000)
       const greeting = settings.userName ? `Oi, ${settings.userName}.` : 'Oi.'
       const text = `${greeting} Eu sou ${settings.assistantName}. Me conta a ideia e onde você quer chegar com ela.`
@@ -442,18 +447,21 @@ export function createApp(config: Config, log: Log = defaultLog): App {
           off()
           reject(new HttpError(504, 'A voz demorou demais para responder.'))
         }, 60_000)
+        const parts: Uint8Array[] = []
         const off = voice.subscribe((event) => {
           if (event.ev === 'audio' && event.id === id) {
+            parts.push(event.pcm)
+          } else if (event.ev === 'voz_fim' && event.id === id) {
             clearTimeout(timer)
             off()
-            resolve(event.pcm)
+            resolve(Buffer.concat(parts))
           } else if (event.ev === 'voz_erro' && event.id === id) {
             clearTimeout(timer)
             off()
             reject(new HttpError(500, event.mensagem))
           }
         })
-        voice.send({ cmd: 'falar', id, texto: text, voz: name, velocidade: speed })
+        voice.send({ cmd: 'falar', id, texto: speakable(text), voz: name, velocidade: speed })
       })
       return new Response(wavFile(pcm, 24_000), { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } })
     } finally {
@@ -488,10 +496,6 @@ export function createApp(config: Config, log: Log = defaultLog): App {
       if (!body.voice || typeof body.voice !== 'object' || Array.isArray(body.voice)) throw new HttpError(400, 'Campo inválido: voice')
       const v = body.voice as Record<string, unknown>
       const next: VoiceSettings = { ...repo.getSettings().voice }
-      if (v.stt !== undefined) {
-        next.stt = oneOf(v.stt, STT_MODELS, 'voice.stt')
-        if (!installedStt(voicePathsAll).includes(next.stt)) throw new HttpError(400, 'Esse reconhecimento de fala não está baixado.')
-      }
       if (v.voice !== undefined) next.voice = oneOf(v.voice, VOICES, 'voice.voice')
       if (v.speed !== undefined) {
         const speed = Number(v.speed)
@@ -557,23 +561,30 @@ export function createApp(config: Config, log: Log = defaultLog): App {
 
   router.post('/api/sessions/:id/messages', async (req, params) => {
     const body = await readJson(req, LIMITS.message * 4)
-    const depth = oneOf(body.depth ?? 'rapido', ['rapido', 'profundo'] as const, 'depth')
+    const depth = oneOf(body.depth ?? 'auto', DEPTH_CHOICES, 'depth')
     const action = body.action == null ? null : oneOf(body.action, QUICK_ACTIONS, 'action')
     const content = action ? QUICK_ACTION_LABELS[action] : text(body.content, 'content', LIMITS.message)
     const ctx = await engine.prepareReply(params.id as string, { mode: 'new', content, depth, action })
     return ndjson(engine.streamReply(ctx))
   })
 
+  // A pessoa começou a digitar: o modelo já lê a conversa. Não espera nem falha à vista.
+  router.post('/api/aquecer', async (req) => {
+    const body = await readJson(req)
+    engine.readAhead(typeof body.sessao === 'string' ? body.sessao : null)
+    return json({ ok: true })
+  })
+
   router.post('/api/sessions/:id/regenerate', async (req, params) => {
     const body = await readJson(req)
-    const depth = oneOf(body.depth ?? 'rapido', ['rapido', 'profundo'] as const, 'depth')
+    const depth = oneOf(body.depth ?? 'auto', DEPTH_CHOICES, 'depth')
     const ctx = await engine.prepareReply(params.id as string, { mode: 'regenerate', depth })
     return ndjson(engine.streamReply(ctx))
   })
 
   router.post('/api/sessions/:id/edit-last', async (req, params) => {
     const body = await readJson(req, LIMITS.message * 4)
-    const depth = oneOf(body.depth ?? 'rapido', ['rapido', 'profundo'] as const, 'depth')
+    const depth = oneOf(body.depth ?? 'auto', DEPTH_CHOICES, 'depth')
     const content = text(body.content, 'content', LIMITS.message)
     const ctx = await engine.prepareReply(params.id as string, { mode: 'edit-last', content, depth })
     return ndjson(engine.streamReply(ctx))
@@ -821,7 +832,7 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     const session = repo.getSession(sessionId)
     if (!session) return fail(404, 'Sessão não encontrada.')
     if (session.status === 'concluida') return fail(409, 'Esta sessão foi encerrada. Reabra para continuar.')
-    if (missingParts(voicePathsAll, repo.getSettings().voice.stt).length) return fail(409, 'A voz ainda não está instalada.')
+    if (missingParts(voicePathsAll).length) return fail(409, 'A voz ainda não está instalada.')
     if (!server) return fail(400, 'Ligação indisponível.')
     return server.upgrade(req, { data: { sessionId, call: null } }) ? undefined : fail(400, 'Não consegui abrir a ligação.')
   }

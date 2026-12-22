@@ -2,15 +2,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Archive, ArchiveRestore, ArrowDown, CircleAlert, Download, FileText, Menu, PanelRight, Phone, Trash2 } from 'lucide-vue-next'
+import { api } from '@/api'
 import CallPanel from '@/components/CallPanel.vue'
 import { call, endCall, startCall } from '@/call'
-import type { Depth, QuickAction } from '@shared/types'
+import type { DepthChoice, QuickAction } from '@shared/types'
 import ChatComposer from '@/components/ChatComposer.vue'
 import ChatMessage from '@/components/ChatMessage.vue'
 import ConsensusView from '@/components/ConsensusView.vue'
 import DossierPanel from '@/components/DossierPanel.vue'
 import DropdownMenu from '@/components/DropdownMenu.vue'
 import MarkdownText from '@/components/MarkdownText.vue'
+import ReplyPending from '@/components/ReplyPending.vue'
 import ThinkingBlock from '@/components/ThinkingBlock.vue'
 import {
   assistantName,
@@ -127,11 +129,11 @@ function jump(seq: number) {
 
 // Conversa
 
-function onSubmit(payload: { content: string; depth: Depth }) {
+function onSubmit(payload: { content: string; depth: DepthChoice }) {
   stuck.value = true
   void sendMessage(props.id, payload)
 }
-function onAction(action: QuickAction, depth: Depth) {
+function onAction(action: QuickAction, depth: DepthChoice) {
   stuck.value = true
   void sendMessage(props.id, { action, depth })
 }
@@ -148,6 +150,11 @@ function onEdit(content: string) {
 }
 
 const inCall = computed(() => call.sessionId === props.id)
+
+/** O cursor chegou no botão: a voz já começa a carregar. */
+function prepareVoice() {
+  if (store.status?.voiceInstalled && !call.sessionId) void api.post('/api/voz/preparar', {}).catch(() => {})
+}
 
 async function onCall() {
   if (!store.status?.voiceInstalled) {
@@ -370,6 +377,8 @@ watch(
             class="btn btn-secondary btn-sm"
             :disabled="busy || !ready"
             title="Conversar por voz"
+            @pointerenter="prepareVoice"
+            @focus="prepareVoice"
             @click="onCall"
           >
             <Phone :size="16" :stroke-width="1.5" />
@@ -426,6 +435,9 @@ watch(
                 <span class="text-[13px] font-medium">{{ assistantName }}</span>
                 <span v-if="!reply.error" class="ponto-vivo size-1.5 rounded-full bg-accent" role="img" aria-label="Respondendo" />
               </header>
+              <p v-if="reply.thinking && reply.notice && !reply.content && !reply.error" class="mb-1 text-[14px] text-fg-3">
+                {{ reply.notice }}
+              </p>
               <ThinkingBlock
                 v-if="reply.thinking"
                 :text="reply.thinking"
@@ -433,7 +445,7 @@ watch(
                 :started-at="reply.startedAt"
               />
               <MarkdownText v-if="reply.content" :text="reply.content" />
-              <p v-else-if="!reply.thinking && !reply.error" class="text-[14px] text-fg-3">Lendo a conversa</p>
+              <ReplyPending v-else-if="!reply.thinking && !reply.error" :notice="reply.notice" :started-at="reply.startedAt" />
               <div v-if="reply.error" class="mt-3 flex flex-wrap items-start gap-3 rounded-xl border hairline bg-card px-4 py-3" role="alert">
                 <CircleAlert :size="16" :stroke-width="1.5" class="mt-0.5 shrink-0 text-bad" />
                 <p class="min-w-[200px] flex-1 text-[14px] leading-5">{{ reply.error }}</p>

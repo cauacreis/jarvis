@@ -36,6 +36,7 @@ beforeAll(() => {
     JARVIS_DATA_DIR: dataDir,
     OLLAMA_URL: fake.url,
     JARVIS_VOZ_DIR: join(dataDir, 'voz-vazia'),
+    JARVIS_ESPERA_DOSSIE_MS: '0',
   })
   app = createApp(config, () => {})
 })
@@ -195,11 +196,10 @@ describe('ajustes', () => {
   })
 
   test('ajustes da voz são conferidos', async () => {
-    const saved = await json<Settings>('PATCH', '/api/settings', { voice: { voice: 'pm_alex', speed: 1.15, mode: 'aperte' } })
-    expect(saved.voice).toMatchObject({ voice: 'pm_alex', speed: 1.15, mode: 'aperte', stt: 'small' })
+    const saved = await json<Settings>('PATCH', '/api/settings', { voice: { voice: 'anna', speed: 1.15, mode: 'aperte' } })
+    expect(saved.voice).toEqual({ voice: 'anna', speed: 1.15, mode: 'aperte' })
     expect((await request('PATCH', '/api/settings', { voice: { speed: 2 } })).status).toBe(400)
     expect((await request('PATCH', '/api/settings', { voice: { voice: 'outra' } })).status).toBe(400)
-    expect((await request('PATCH', '/api/settings', { voice: { stt: 'large-v3-turbo' } })).status).toBe(400)
     expect((await request('PATCH', '/api/settings', { voice: 'x' })).status).toBe(400)
     await json('PATCH', '/api/settings', { voice: { mode: 'maos-livres' } })
   })
@@ -497,6 +497,7 @@ describe('exportar e importar conversas', () => {
       JARVIS_DATA_DIR: otherDir,
       OLLAMA_URL: fake.url,
       JARVIS_VOZ_DIR: join(otherDir, 'voz-vazia'),
+      JARVIS_ESPERA_DOSSIE_MS: '0',
     })
     other = createApp(config, () => {})
   })

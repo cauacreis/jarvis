@@ -1,10 +1,12 @@
 import { computed, reactive } from 'vue'
 import {
+  DEPTH_CHOICES,
   DEFAULT_ASSISTANT_NAME,
   QUICK_ACTION_LABELS,
   type ChatEvent,
   type ConcludeEvent,
   type Depth,
+  type DepthChoice,
   type Dossier,
   type DossierEdit,
   type Message,
@@ -29,6 +31,8 @@ export interface StreamState {
   thinking: string
   content: string
   status: string | null
+  /** A reação de quem vai pensar antes de responder. */
+  notice: string | null
   startedAt: number
   error: string | null
 }
@@ -167,6 +171,7 @@ export function applyLiveChat(sessionId: string, event: ChatEvent) {
       thinking: '',
       content: '',
       status: null,
+      notice: null,
       startedAt: Date.now(),
       error: null,
     }
@@ -204,6 +209,7 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
     thinking: '',
     content: '',
     status: null,
+    notice: null,
     startedAt: Date.now(),
     error: null,
   }
@@ -218,6 +224,7 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
           if (local.messageId) removeMessage(sessionId, local.messageId)
           if (event.userMessage) upsertMessage(sessionId, event.userMessage)
           live.assistantSeq = event.assistantSeq
+          live.notice = event.notice
           break
         case 'thinking':
           live.thinking += event.text
@@ -252,12 +259,12 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
   void loadSessions().catch(() => {})
 }
 
-export function sendMessage(sessionId: string, input: { content?: string; action?: QuickAction; depth: Depth }) {
+export function sendMessage(sessionId: string, input: { content?: string; action?: QuickAction; depth: DepthChoice }) {
   const detail = store.details[sessionId]
   const content = input.action ? QUICK_ACTION_LABELS[input.action] : (input.content ?? '')
   let messageId: string | undefined
   if (detail) {
-    const message = blankMessage(sessionId, (detail.messages.at(-1)?.seq ?? 0) + 1, content, input.depth, input.action ?? null)
+    const message = blankMessage(sessionId, (detail.messages.at(-1)?.seq ?? 0) + 1, content, input.depth === 'auto' ? 'rapido' : input.depth, input.action ?? null)
     detail.messages.push(message)
     messageId = message.id
   }
@@ -269,14 +276,14 @@ export function sendMessage(sessionId: string, input: { content?: string; action
   )
 }
 
-export function regenerate(sessionId: string, depth: Depth) {
+export function regenerate(sessionId: string, depth: DepthChoice) {
   const detail = store.details[sessionId]
   const lastUser = detail?.messages.findLast((m) => m.role === 'user')
   if (detail && lastUser) detail.messages = detail.messages.filter((m) => m.seq <= lastUser.seq)
   return runReply(sessionId, `/api/sessions/${sessionId}/regenerate`, { depth }, {})
 }
 
-export function editLast(sessionId: string, content: string, depth: Depth) {
+export function editLast(sessionId: string, content: string, depth: DepthChoice) {
   const detail = store.details[sessionId]
   const lastUser = detail?.messages.findLast((m) => m.role === 'user')
   if (detail && lastUser) {
@@ -308,6 +315,7 @@ export async function concludeSession(sessionId: string): Promise<boolean> {
     thinking: '',
     content: '',
     status: 'Preparando',
+    notice: null,
     startedAt: Date.now(),
     error: null,
   }
@@ -470,14 +478,26 @@ export function connectEvents() {
   }
 }
 
-/** A profundidade escolhida na caixa de mensagem; sem modo de pensar no modelo, sempre Rápido. */
-export function preferredDepth(): Depth {
-  if (!store.status?.thinking) return 'rapido'
+/** A profundidade escolhida na caixa de mensagem; sem modo de pensar no modelo, não há o que escolher. */
+export function preferredDepth(): DepthChoice {
+  if (!store.status?.thinking) return 'auto'
   try {
-    return localStorage.getItem('jarvis-profundidade') === 'profundo' ? 'profundo' : 'rapido'
+    const saved = localStorage.getItem('jarvis-profundidade')
+    return DEPTH_CHOICES.find((d) => d === saved) ?? 'auto'
   } catch {
-    return 'rapido'
+    return 'auto'
   }
+}
+
+const READ_AHEAD_EVERY_MS = 20_000
+let lastReadAhead = { sessionId: undefined as string | null | undefined, at: 0 }
+
+/** A pessoa vai escrever: o modelo já lê a conversa, e a resposta começa bem antes. */
+export function readAhead(sessionId: string | null) {
+  if (!canChat() || store.inCall || (sessionId && isBusy(sessionId))) return
+  if (lastReadAhead.sessionId === sessionId && Date.now() - lastReadAhead.at < READ_AHEAD_EVERY_MS) return
+  lastReadAhead = { sessionId, at: Date.now() }
+  void api.post('/api/aquecer', { sessao: sessionId }).catch(() => {})
 }
 
 /** Como o assistente se chama: escolhido no primeiro uso e em Ajustes. */

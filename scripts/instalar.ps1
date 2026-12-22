@@ -5,7 +5,7 @@
 #   2. instala pelo winget o que faltar: Bun, Ollama e uv (o uv instala a voz)
 #   3. liga no Ollama o flash attention e o cache de contexto em 8 bits (vale para todo o Ollama)
 #   4. instala as dependências e monta a interface
-#   5. instala a voz: programas, voz sintetizada e reconhecimento de fala (cerca de 1,1 GB)
+#   5. instala a voz: programas, voz sintetizada e reconhecimento de fala (baixa cerca de 1,2 GB)
 # Opções: -SemVoz pula a voz; -SemAtalho não pergunta nem cria atalhos; -ManterOllama não mexe
 # nas variáveis do Ollama. As variáveis JARVIS_SEM_VOZ, JARVIS_SEM_ATALHO e JARVIS_MANTER_OLLAMA
 # valendo 1 fazem o mesmo, inclusive quando o JARVIS.cmd chama o instalador.
