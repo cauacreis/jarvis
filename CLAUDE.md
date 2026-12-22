@@ -8,7 +8,7 @@ JARVIS 2.0 is a local, private thinking partner for one person, the repository o
 
 ## Status (2026-12-21)
 
-Design only; no code yet. It is built and tested on a new machine (32 GB RAM and an NVIDIA GPU). The laptop where the design was written cannot run it.
+Phase 1 is built and tested on the owner's laptop (Ryzen 7 5825U, integrated graphics, 16 GB RAM, no NVIDIA GPU) with small models: `qwen3:1.7b` for the thinking path, `llama3.2` for a model without thinking. Three later requests were built and tested there too: the assistant's name is the owner's choice, a machine test reads the PC parts and measures each installed model, and the voice call (phase 2) works. `docs/contexto.md` §4 says what was verified there and what was not. Next it moves to the new machine (32 GB RAM and an NVIDIA GPU), where it is adapted, not rewritten: `docs/contexto.md` §5 lists the steps. So the app must stay machine-independent: hardware detection and the tier table pick the model; nothing assumes this laptop.
 
 Before doing anything, read in this order:
 
@@ -23,7 +23,7 @@ Reopen one only with new facts.
 - Fine-tuning comes later, with the owner's own data (ratings, corrections, arena picks): a LoRA on the new machine, adopted only after it wins a blind test. Do not fine-tune on synthetic data.
 - "Balanço de pesos" means runtime tuning: quantization, GPU/RAM split, context size, q8_0 KV cache, flash attention, sampling. The setup measures it.
 - The model is chosen by GPU tier (table in `docs/desenho.md` §2); 24 GB means Qwen3.8-27B q4_K_M.
-- Stack: Ollama native API; a Bun + TypeScript server; Vue 3 + Vite + Tailwind 4; bun:sqlite. Voice (phase 2) is a local Python service managed with uv.
+- Stack: Ollama native API; a Bun + TypeScript server; Vue 3 + Vite + Tailwind 4; bun:sqlite. Voice is a local Python service managed with uv (`voz/`): Silero VAD, faster-whisper and Kokoro, spawned by the server and spoken to over stdio, never a port.
 - UI direction "Mesa noturna" (graphite neutrals, one amber accent, IBM Plex Sans and Mono, dark first), confirmed by the owner. Apply the unslop skill's passes inside it.
 - The thinking profile is part of phase 1.
 
@@ -45,4 +45,23 @@ Reopen one only with new facts.
 
 ## Commands
 
-None yet. Fill this in when the project is scaffolded.
+- `bun install`: dependencies.
+- `bun run dev`: server with watch on 7700 plus Vite on http://127.0.0.1:5173, which proxies `/api`.
+- `bun run build`: the interface into `dist/`. `bun run start`: the server on http://127.0.0.1:7700, serving `dist/`.
+- `bun test`: every test, against a fake Ollama (`test/fake-ollama.ts`), so no model is needed. One file: `bun test test/dossier.test.ts`. One test: `bun test -t "<name>"`.
+- `bun run typecheck` (vue-tsc for `src/`, tsc for `server/`, `shared/`, `test/`, `scripts/`) and `bun run lint` (oxlint).
+- Windows scripts: `scripts\instalar.ps1` sets up the machine (Ollama variables, dependencies, build, desktop shortcut); `scripts\jarvis.ps1` or `JARVIS.cmd` opens the app (`-SoServidor` starts it without a window); `scripts\parar.ps1` stops the server. The `.ps1` files are UTF-8 with BOM and CRLF, because Windows PowerShell 5.1 misreads accents without the BOM.
+- Voice: Ajustes > Voz installs it (`uv sync --frozen` in `voz/`, plus `--extra gpu` with NVIDIA, then the models into the gitignored `voz/modelos/`). `bun test test/voz.test.ts` runs the whole call against a stub voice.
+- `bun scripts/gerar-icone.ts` regenerates `public/icone.ico` from the same drawing as `public/icone.svg`.
+- For a browser check without touching the owner's data, run the server with `JARVIS_PORT` and `JARVIS_DATA_DIR` pointing elsewhere.
+
+## Code map
+
+- `server/main.ts` starts Bun.serve on 127.0.0.1. `server/app.ts` holds the routes, the Host/Origin/JSON guard (`server/security.ts`) and the static files.
+- `server/jarvis/engine.ts` is the core. It streams a reply, then updates the dossier and the profile in the background. It also writes the consensus document. Prompts live in `server/jarvis/prompts.ts`, the dossier merge in `dossier.ts` and the context window in `window.ts`.
+- `server/llm/`: the native Ollama client, the tier table (`tiers.ts`, the only place with model names) and `nvidia-smi` detection.
+- `server/db/`: the bun:sqlite schema and `Repo`. `shared/types.ts` holds the types and constants that the server and the interface share.
+- Replies stream as NDJSON over POST. Changes that any open page must see (dossier, session, profile, status) go over SSE at `/api/events`.
+- `server/voz/`: `servico.ts` runs the Python voice service and `protocolo.ts` frames its stdio. `ligacao.ts` is one call: turns, barge-in, and saving only what was heard. `fala.ts` turns Markdown into speakable sentences and spots echo. `instalar.ts` installs the voice. The service itself is `voz/servico.py`.
+- `server/llm/hardware.ts` reads the PC parts and `server/llm/speed.ts` is the speed test.
+- `src/`: Vue 3. `call.ts` holds the call in the browser, with `public/voz-captura.js` as the mic worklet. `store.ts` holds the state, the streams and the SSE handling. `markdown-core.ts` plus `markdown.ts` are the two layers that sanitize model output.

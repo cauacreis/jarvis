@@ -15,4 +15,7 @@ coverage/
 # Voz (fase 2): ambiente Python e modelos baixados
 .venv/
 __pycache__/
-models/
+voz/modelos/
+
+# Configuração local de preview (caminhos desta máquina)
+.claude/launch.json

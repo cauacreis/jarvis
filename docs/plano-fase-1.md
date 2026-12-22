@@ -11,6 +11,8 @@ O núcleo do JARVIS: conversa com método, dossiê, perfil do seu jeito de pensa
 
 ## Estrutura
 
+Este é o plano original. O código final juntou alguns arquivos: `server/main.ts` e `server/app.ts` no lugar de `index.ts` e `routes/`, e `server/jarvis/engine.ts` com apresentação, observações e documento de consenso. O mapa do que existe está no `CLAUDE.md`, em "Code map".
+
 ```
 JARVIS 2.0/
   CLAUDE.md  README.md  docs/
@@ -66,7 +68,7 @@ Tudo em JSON e só em 127.0.0.1. Rota que muda dados exige `Content-Type: applic
 - `GET /api/sessions/:id/export`: Markdown. O PDF sai da impressão do navegador, com folha de estilo própria para impressão.
 - `GET|PATCH|DELETE /api/profile` e `POST /api/profile/:id/accept|reject`.
 - `GET /api/backup` (cópia consistente com `VACUUM INTO`) e `POST /api/restore`.
-- `GET /api/dataset`: JSONL com avaliações e correções, para a fase 4.
+- `GET /api/dataset`: JSONL com avaliações e correções, para a fase 5.
 
 ## Fluxo de uma mensagem
 

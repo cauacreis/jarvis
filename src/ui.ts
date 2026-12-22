@@ -1,0 +1,128 @@
+import { reactive } from 'vue'
+
+// Estado de interface que não é dado: avisos, confirmação, paleta e o rastro em foco.
+
+export const ui = reactive({
+  paletteOpen: false,
+  sidebarOpen: false,
+  /** Fala destacada enquanto o ponteiro está sobre um item do dossiê. */
+  hoverSeq: null as number | null,
+})
+
+export interface Toast {
+  id: number
+  text: string
+  tone: 'normal' | 'erro'
+  action?: { label: string; run: () => void }
+}
+
+export const toasts = reactive<Toast[]>([])
+let nextToast = 1
+
+export function toast(text: string, tone: Toast['tone'] = 'normal', action?: Toast['action']) {
+  const id = nextToast++
+  toasts.push({ id, text, tone, action })
+  if (toasts.length > 4) toasts.shift()
+  setTimeout(() => dismissToast(id), tone === 'erro' || action ? 8000 : 4000)
+}
+
+export function dismissToast(id: number) {
+  const index = toasts.findIndex((t) => t.id === id)
+  if (index >= 0) toasts.splice(index, 1)
+}
+
+export function errorText(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : 'Algo deu errado. Tente de novo.'
+}
+
+export function toastError(error: unknown) {
+  toast(errorText(error), 'erro')
+}
+
+export interface ConfirmRequest {
+  title: string
+  body: string
+  confirmLabel: string
+  danger: boolean
+  resolve: (ok: boolean) => void
+}
+
+export const confirmState = reactive<{ current: ConfirmRequest | null }>({ current: null })
+
+export function confirmDialog(options: {
+  title: string
+  body: string
+  confirmLabel: string
+  danger?: boolean
+}): Promise<boolean> {
+  confirmState.current?.resolve(false)
+  return new Promise((resolve) => {
+    confirmState.current = { ...options, danger: options.danger ?? false, resolve }
+  })
+}
+
+// Formatos
+
+const timeFormat = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' })
+const dayFormat = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short' })
+const fullFormat = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' })
+const decimal = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
+
+export function time(iso: string): string {
+  return timeFormat.format(new Date(iso))
+}
+
+/** Hora se for hoje, senão o dia: "14:32" ou "18 dez". */
+export function when(iso: string): string {
+  const date = new Date(iso)
+  if (date.toDateString() === new Date().toDateString()) return timeFormat.format(date)
+  return dayFormat.format(date).replace('.', '').replace(' de ', ' ')
+}
+
+export function fullDate(iso: string): string {
+  return fullFormat.format(new Date(iso))
+}
+
+export function seconds(ms: number): string {
+  return `${decimal.format(ms / 1000)} s`
+}
+
+export function gigabytes(n: number): string {
+  return `${decimal.format(n)} GB`
+}
+
+export function decimalText(n: number): string {
+  return decimal.format(n)
+}
+
+/** Quanto de conversa cabe na memória do modelo, em palavras aproximadas de português. */
+const CONTEXT_WORDS: Record<number, string> = {
+  4096: '2,5 mil',
+  8192: '5 mil',
+  16384: '10 mil',
+  32768: '20 mil',
+  65536: '40 mil',
+  131072: '85 mil',
+}
+export function contextWords(numCtx: number): string {
+  return CONTEXT_WORDS[numCtx] ?? `${Math.round(numCtx / 1500)} mil`
+}
+
+export function normalize(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+}
+
+export function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+export interface MenuItem {
+  label: string
+  icon?: import('vue').Component
+  danger?: boolean
+  run: () => void
+}

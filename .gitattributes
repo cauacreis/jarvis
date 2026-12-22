@@ -1,0 +1,4 @@
+# Scripts do Windows com fim de linha do Windows, em qualquer máquina que clonar.
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.ico binary

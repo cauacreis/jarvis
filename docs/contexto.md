@@ -1,6 +1,6 @@
 # Passagem de bastão — leia primeiro
 
-Este arquivo leva para a próxima máquina o que foi pedido, pesquisado e decidido na primeira sessão, em 21/12/2026, num notebook que não vai rodar o JARVIS. Quem continuar (você ou o Claude) começa por aqui, depois lê [desenho.md](desenho.md) e [plano-fase-1.md](plano-fase-1.md).
+Este arquivo leva para a próxima máquina o que foi pedido, pesquisado, decidido e construído em 21/12/2026, num notebook que serve só para testar o JARVIS com modelos pequenos. Quem continuar (você ou o Claude) começa por aqui, depois lê [desenho.md](desenho.md) e [plano-fase-1.md](plano-fase-1.md).
 
 ## 1. O pedido
 
@@ -13,6 +13,7 @@ Nas palavras do usuário, resumidas sem perder nada:
 - Tem que funcionar bem e de verdade, com segurança e qualidade.
 - Depois acrescentou: pensar também em funcionalidades de interface, conversa por voz, guardar as conversas "e tudo mais".
 - Por fim: "a IA tem que entender meu jeito de pensar".
+- Em 21/12/2026, já construindo: entregar ao JARVIS pastas, "ou dar acesso total do pc", repositórios do GitHub para ele baixar e o Drive, para ele olhar, avaliar e entender as ideias; e, quando algo for grande demais, resumir e ficar com o mais importante. Proposta (desenho, fase 3): pastas escolhidas só para leitura, repositórios pelo git do computador, Drive pela pasta sincronizada, busca e resumo por partes com o rastro até o original. Acesso total ao PC foi desaconselhado pelo risco de injeção de prompt.
 
 ## 2. Decisões tomadas
 
@@ -55,16 +56,88 @@ Nas palavras do usuário, resumidas sem perder nada:
 ## 4. Estado atual
 
 - Repositório: https://github.com/cauacreis/jarvis (privado), branch main.
-- Só documentação: este arquivo, o desenho, o plano da fase 1, o CLAUDE.md e o README. Nenhum código ainda.
+- Decidido em 21/12/2026: a fase 1 é construída primeiro no notebook e testada com modelos pequenos (`qwen3:1.7b`, que pensa, e `llama3.2`, que não pensa). Depois vai para a máquina nova, onde é adaptada, não reescrita.
 - No notebook, a skill unslop ficou ligada em `~/.claude/skills/unslop` (atalho para `~/.gemini/config/skills/unslop`).
 
-## 5. Na máquina nova
+**A fase 1 está construída (21/12/2026).** No mesmo dia vieram três pedidos a mais, também construídos e testados no notebook:
+
+- **O nome do assistente.** Escolhido no primeiro uso e em Ajustes; o padrão é JARVIS. Aparece na interface e no prompt.
+- **O teste da máquina.** O JARVIS lê as peças (processador, placas de vídeo de qualquer marca, memória e espaço livre) e mede cada modelo instalado: tempo até a primeira palavra e palavras por segundo. Recomenda o mais forte que passa. Para texto, o mínimo é 4 palavras por segundo e a primeira palavra em até 12 s; para a ligação, 5 palavras por segundo e até 4 s. Só a memória de placa NVIDIA conta para a tabela de placas.
+- **A ligação (a fase 2, antecipada).** Botão Ligar em cada sessão: conversa por voz, tudo local, e cada fala fica salva na sessão com a marca de microfone. Como funciona está em `docs/desenho.md` §6.
+
+Os comandos estão no `README.md` e no `CLAUDE.md`.
+
+Verificado no notebook, com o `qwen3:1.7b`:
+
+- 103 testes passando (`bun test`), além da checagem de tipos e do lint. Cobrem:
+  - a segurança: Host, Origin, JSON, CSP, id fora de formato e caminho para fora da pasta;
+  - a fusão do dossiê: o que a pessoa fixou, editou ou apagou não volta;
+  - a janela de contexto, a tabela de placas e a leitura do `nvidia-smi`;
+  - a limpeza do Markdown;
+  - o servidor inteiro contra um Ollama falso: stream, parar, refazer, editar, avaliar, dossiê, perfil, encerrar, exportar, busca sem acento, backup e restauração, e o Ollama caindo antes e no meio de uma resposta;
+  - o teste da máquina: a leitura das peças no Windows e no `nvidia-smi`, a nota de velocidade e a recomendação;
+  - a voz: texto para fala, o protocolo com o serviço de voz, as rotas, a recusa da ligação sem a origem certa e a ligação inteira com uma voz falsa (turno normal, falar por cima, barulho, fala emendada e eco).
+- Percorrido no navegador:
+  - primeiro uso;
+  - conversa em stream;
+  - modo profundo com o raciocínio aparecendo;
+  - parar com Esc, que libera o Ollama na hora;
+  - dossiê preenchido ao vivo, com o rastro acendendo e levando à fala;
+  - correção do destino, que se manteve depois da extração seguinte;
+  - encerramento com o documento sendo escrito;
+  - reabrir;
+  - revisão do perfil (aprovar, corrigir, descartar);
+  - Ajustes e tema claro;
+  - busca (Ctrl K);
+  - telas estreitas (celular e meia tela);
+  - o teste de velocidade em Ajustes, que recomendou o `qwen3:1.7b` também para a ligação;
+  - Ajustes > Voz, com a amostra de cada voz;
+  - o aviso quando o navegador não libera o microfone;
+  - uma ligação inteira com um microfone simulado, porque o navegador embutido do Claude Code bloqueia o microfone de verdade.
+- Ligações de verdade contra o servidor, com o Ollama, o Whisper e o Kokoro reais e uma fala gravada:
+  - a transcrição voltou exata;
+  - do fim da fala até a voz começar: de 6,5 a 7 s neste notebook. São 3 s para perceber o fim e transcrever, 1 s até a primeira palavra do modelo e 3 s para sintetizar a primeira frase;
+  - falar por cima pausou a voz na hora, a síntese esperou e ficou salvo só o trecho que foi ouvido.
+- A aba de rede mostrou só requisições para 127.0.0.1.
+- `scripts\jarvis.ps1`, `JARVIS.cmd` e `scripts\parar.ps1` foram rodados de verdade, numa porta de teste, a partir desta pasta, que tem acento no caminho.
+
+Não verificado no notebook:
+
+- A qualidade das respostas. O modelo pequeno se repete, elogia e inventa metas ("50 restaurantes, 30%"). É limite do modelo, não do método, mas só o modelo grande confirma isso.
+- A escolha do modelo numa placa NVIDIA de verdade e o ajuste que reduz o contexto até o modelo caber na placa. O código e os testes cobrem, mas nunca rodou com uma GPU.
+- O `scripts\instalar.ps1`. A sintaxe foi conferida no PowerShell 5.1, mas o script não foi rodado, porque muda variáveis do Ollama que valem para o computador inteiro.
+- O PDF do documento usa a impressão do navegador. O estilo de impressão existe, mas a janela de impressão não foi aberta no teste.
+- A ligação com microfone e voz de verdade, numa sala com eco. O cancelamento de eco é o do navegador; se ele falhar, o modo Aperte para falar resolve.
+- A voz numa placa NVIDIA. A instalação põe os pacotes da GPU e baixa também o Whisper turbo, mas isso nunca rodou.
+
+Limites conhecidos:
+
+- O título da sessão nasce na primeira extração e depois só muda se você renomear.
+- O servidor continua ligado depois que a janela fecha. Para desligar, rode `scripts\parar.ps1`.
+- O modelo pequeno às vezes repete a resposta anterior inteira ou fala em voz alta instruções do prompt. É limite do modelo.
+- Na ligação, a resposta falada para em cinco frases ou 75 palavras, mesmo que o modelo queira seguir.
+- Durante a ligação, o dossiê e o perfil esperam e são atualizados quando ela termina. Assim o Ollama reaproveita a leitura da conversa e responde mais rápido.
+- O `espeak-ng`, que a voz usa para pronunciar, não abre caminhos com acento no Windows. O serviço copia os dados dele para `C:\ProgramData\JARVIS\espeak-ng-data`.
+- O banco está na versão 2: cada mensagem guarda se veio por texto ou por voz. A migração é automática e faz backup antes.
+
+## 5. Na máquina nova: adaptar, não reescrever
 
 1. Instale o que falta: driver NVIDIA recente, `winget install Git.Git`, `winget install Oven-sh.Bun`, `winget install Ollama.Ollama` e, para a fase 2, `winget install astral-sh.uv`.
 2. Clone o repositório na pasta Documentos: `git clone https://github.com/cauacreis/jarvis.git "JARVIS 2.0"`.
 3. Para ter as skills de design, copie a pasta `.gemini\config` do notebook e ligue a unslop: `New-Item -ItemType Junction -Path "$HOME\.claude\skills\unslop" -Target "$HOME\.gemini\config\skills\unslop"`.
-4. Abra o Claude Code na pasta do projeto e peça para seguir com a fase 1 a partir deste arquivo.
-5. O Claude começa pelo `nvidia-smi`, escolhe o modelo pela tabela, baixa, constrói a fase 1 e testa tudo no navegador antes de dizer que está pronto.
+4. Para levar as conversas feitas no notebook, use o backup em Ajustes no notebook e a restauração em Ajustes na máquina nova. A pasta `data/` não vai pelo git.
+5. Rode `scripts\instalar.ps1`: ele liga o flash attention e o cache de contexto em 8 bits no Ollama, instala as dependências, gera o build e cria o atalho JARVIS. Se faltar o uv, ele avisa.
+6. Abra o JARVIS. O primeiro uso lê as peças, propõe o modelo da tabela, baixa e ajusta o contexto até o modelo caber na placa. Depois, rode o teste de velocidade em Ajustes > Trocar de modelo para confirmar a escolha.
+7. Valide o que o notebook não consegue validar:
+   - a qualidade das respostas em português, comparando o Qwen3.8-27B com o Gemma 4 em cinco cenários reais;
+   - os níveis de pensamento do modelo grande (`thinking.values` do `/api/show`);
+   - a velocidade e se o modelo denso ficou 100% na placa (`ollama ps`);
+   - a qualidade da extração do dossiê e do perfil com o modelo grande.
+8. Instale a voz em Ajustes > Voz. Com placa NVIDIA, a instalação põe os pacotes da GPU (`uv sync --frozen --extra gpu`) e baixa também o Whisper turbo (1,5 GB). O teste da instalação escolhe o reconhecimento mais preciso que transcreve em até 2 s. Valide:
+   - uma ligação real, com fone e sem fone;
+   - o tempo do fim da sua fala até a voz começar (no notebook, de 6,5 a 7 s);
+   - a síntese da voz: o Kokoro continua no processador. Se a primeira frase demorar, teste o `onnxruntime-gpu` no lugar do `onnxruntime`, que não convivem no mesmo ambiente.
+9. Depois vem a fase 3 (fontes).
 
 ## 6. Como trabalhar com o usuário
 
@@ -77,6 +150,7 @@ Nas palavras do usuário, resumidas sem perder nada:
 
 ## 7. Perguntas em aberto
 
+- Fontes (fase 3): quais pastas o usuário quer entregar, e se o Drive dele é o Google Drive para computador. Ele não confirmou ainda a troca do acesso total por pastas só de leitura.
 - A placa exata da máquina nova. O instalador detecta, mas vale confirmar com o usuário.
 - Português: comparar o Qwen3.8-27B com o Gemma 4 (31B ou 26B-A4B, conforme a placa) em cinco cenários reais antes de fixar o padrão.
-- Voz em pt-BR: Kokoro ou Qwen3-TTS, decidido de ouvido na máquina nova.
+- Voz em pt-BR: o Kokoro está construído, com as vozes Dora, Alex e Santa. Na máquina nova, decidir de ouvido se vale comparar com o Qwen3-TTS.

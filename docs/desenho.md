@@ -7,8 +7,8 @@ Escrito em 21/12/2026. Decidido no mesmo dia: ajuste fino depois, com os seus da
 ## 1. Antes de começar: os furos
 
 1. **A máquina onde isto foi escrito não é a de destino.** O notebook da primeira sessão (Ryzen 7 5825U, vídeo integrado, 16 GB de RAM) não roda o JARVIS. A construção e os testes acontecem na máquina nova, de 32 GB com placa NVIDIA. A placa exata decide o modelo (seção 2), e o instalador detecta sozinho.
-2. **Ajuste fino agora pioraria o JARVIS.** Sem conversas suas para aprender, um fine-tuning só ensinaria um estilo genérico, e costuma custar raciocínio: o modelo "esquece" parte do que sabia. O que de fato deixa o JARVIS melhor, nesta ordem: o modelo mais forte que cabe na placa, o método de conversa, a memória estruturada (o dossiê e o seu perfil) e o ajuste do motor (quantização, divisão entre placa e RAM, contexto). **Decidido:** o ajuste fino entra na fase 4, treinado com as suas avaliações e correções, e só fica se vencer o modelo original num teste cego.
-3. **"Mostrar todo o cenário" esbarra na data de corte.** O modelo sabe o que viu até o treino e pode inventar números de mercado com confiança. Na fase 1 ele é instruído a separar o que sabe do que estima e a nunca inventar dados ou fontes. Pesquisa na web, opcional e com fontes, entra na fase 3.
+2. **Ajuste fino agora pioraria o JARVIS.** Sem conversas suas para aprender, um fine-tuning só ensinaria um estilo genérico, e costuma custar raciocínio: o modelo "esquece" parte do que sabia. O que de fato deixa o JARVIS melhor, nesta ordem: o modelo mais forte que cabe na placa, o método de conversa, a memória estruturada (o dossiê e o seu perfil) e o ajuste do motor (quantização, divisão entre placa e RAM, contexto). **Decidido:** o ajuste fino entra na fase 5, treinado com as suas avaliações e correções, e só fica se vencer o modelo original num teste cego.
+3. **"Mostrar todo o cenário" esbarra na data de corte.** O modelo sabe o que viu até o treino e pode inventar números de mercado com confiança. Na fase 1 ele é instruído a separar o que sabe do que estima e a nunca inventar dados ou fontes. Pesquisa na web, opcional e com fontes, entra na fase 4.
 4. **Voz local precisa de GPU para ser fluida.** Na máquina nova a fala deve começar de 1 a 3 segundos depois que você para de falar; é estimativa, a medir lá.
 
 ## 2. O modelo e o ajuste do motor
@@ -22,7 +22,7 @@ Verificado em 21/12/2026 na biblioteca do Ollama e nos cartões oficiais da Qwen
 | 16 GB (4060 Ti 16 GB, 4070 Ti Super, 4080, 5070 Ti, 5080) | **Gemma 4 26B-A4B** (MoE), 16 a 18 GB | Só 3,8B parâmetros trabalham por palavra: o pedaço que não cabe na placa vai para a RAM e a velocidade cai pouco | Qwen3.8-27B com parte na RAM: mais esperto, bem mais lento |
 | 12 GB (3060, 4070, 5070) | **Gemma 4 26B-A4B** com parte na RAM | Mesma razão | Gemma 4 12B q8_0, 13 GB |
 
-- Nenhum cartão oficial mede português. A escolha padrão vem dos números acima; a palavra final é sua, comparando respostas às cegas no seu uso (arena, fase 3).
+- Nenhum cartão oficial mede português. A escolha padrão vem dos números acima; a palavra final é sua, comparando respostas às cegas no seu uso (arena, fase 4).
 - O Qwen4-35B-A3B saiu este mês, mas ocupa 37 GB (q4) e os números dele só aparecem em imagem no cartão. Fica como candidato para a arena, não como padrão.
 
 **O "balanço de pesos" que o instalador faz sozinho:**
@@ -31,6 +31,7 @@ Verificado em 21/12/2026 na biblioteca do Ollama e nos cartões oficiais da Qwen
 - Liga o flash attention e guarda o cache de contexto em 8 bits (`OLLAMA_KV_CACHE_TYPE=q8_0`): metade da memória, perda desprezível, mais conversa cabendo na placa.
 - Carrega o modelo, mede quanto ficou na placa (`/api/ps`) e ajusta o tamanho do contexto até o modelo denso ficar 100% na GPU. No MoE aceita dividir com a RAM.
 - Usa os parâmetros de amostragem dos cartões oficiais, um jogo para pensar e outro para responder rápido, e temperatura baixa na extração do dossiê.
+- Mede de verdade: o teste de velocidade roda cada modelo instalado e anota o tempo até a primeira palavra e as palavras por segundo. A recomendação é o modelo mais forte que fica rápido o bastante para conversar por texto e, se der, para a ligação. Sem placa NVIDIA, é o teste que decide.
 
 ## 3. O método
 
@@ -79,7 +80,7 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - **Observações aprovadas por você.** Ao fim de cada sessão, ele propõe o que notou sobre o seu jeito de pensar ("você tende a começar pela solução antes do problema", "você decide melhor com números na mesa"). Você aprova, corrige ou descarta; nada entra sem a sua aprovação.
 - **Uso em toda sessão.** O perfil aprovado muda as perguntas, o ritmo, o tipo de exemplo e onde ele insiste. O que você já contou (recursos, habilidades, objetivos) ele não pergunta de novo.
 - **Página Você** para ver e editar tudo.
-- **Gravado no modelo depois.** Suas avaliações e correções de resposta alimentam o ajuste fino da fase 4, que leva esse jeito para dentro do próprio modelo.
+- **Gravado no modelo depois.** Suas avaliações e correções de resposta alimentam o ajuste fino da fase 5, que leva esse jeito para dentro do próprio modelo.
 
 ## 6. Funcionalidades por fase
 
@@ -95,26 +96,40 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - Primeiro uso guiado: detecta a placa, baixa o modelo com progresso, faz o ajuste do motor e começa pela conversa de apresentação
 - Atalhos de teclado, tema claro e escuro, backup e restauração
 - Abre em janela própria pelo atalho JARVIS, sem cara de navegador
+- O nome do assistente é seu: JARVIS por padrão, trocado no primeiro uso ou em Ajustes
 
-**Fase 2: voz, emendada logo depois**
+**Fase 2: voz, construída no notebook em 21/12/2026**
 
-- Você fala, ele transcreve e responde falando. A fala começa na primeira frase, sem esperar a resposta inteira.
-- Apertar e falar (barra de espaço) e mãos livres (detecta quando você começa e para de falar)
-- Interromper falando por cima
-- Ouvir: Whisper large-v3-turbo (MIT), com o Granite Speech 5.0 da IBM como comparação.
-- Falar: começo com o Kokoro-82M (leve, vozes em português do Brasil, Apache 2.0) e comparo com o Qwen3-TTS (Apache 2.0, mais natural, voz personalizável); fica o que soar melhor.
-- Tudo local: um serviço de voz em Python, gerenciado pelo uv, que o app liga sozinho e que só escuta no 127.0.0.1. Não uso o reconhecimento de voz embutido do Chrome ou do Edge, porque ele envia o seu áudio para servidores do Google ou da Microsoft.
+- Botão Ligar em cada sessão. Você fala, ele transcreve e responde falando. A voz começa na primeira frase, sem esperar a resposta inteira; a primeira frase longa é cortada numa vírgula para começar antes.
+- Tudo fica salvo na sessão, com a marca de microfone. O dossiê e o perfil são atualizados quando a ligação termina.
+- Mãos livres: percebe sozinho que você terminou, com 0,8 s de silêncio, ou 2 s se a frase ficou em aberto (terminando em vírgula, "e", "mas", "que"). Aperte para falar: fala só enquanto segura o espaço, melhor com barulho em volta.
+- Falar por cima interrompe: a voz pausa na hora e a síntese espera. Se era barulho, a voz continua. Se era fala, fica salvo só o trecho que você ouviu, e a sua fala chega ao modelo marcada como interrupção. Se você volta a falar antes de ouvir qualquer coisa da resposta, as duas falas viram uma só. O eco da própria voz é reconhecido e ignorado.
+- Na ligação, o prompt pede até quatro frases, sem Markdown, e a resposta falada para em cinco frases ou 75 palavras.
+- Ouvir: o Silero VAD detecta a fala e o faster-whisper transcreve (small no processador, large-v3-turbo com placa NVIDIA). O teste da instalação escolhe o mais preciso que transcreve em até 2 s. Um filtro descarta as frases que o Whisper inventa no silêncio.
+- Falar: Kokoro-82M (Apache 2.0) em ONNX, com as vozes pt-BR Dora, Alex e Santa e velocidade ajustável. O Qwen3-TTS fica para comparar de ouvido na máquina nova.
+- Tudo local: um serviço em Python, gerenciado pelo uv, que o servidor liga como processo filho e com quem conversa pela entrada e saída padrão, sem porta de rede. Os modelos são baixados uma vez, na instalação (GitHub e Hugging Face, com conferência do SHA-256 no Kokoro); durante a ligação nada sai do computador. Não uso o reconhecimento de voz do Chrome ou do Edge, que envia o áudio para servidores do Google ou da Microsoft.
 
-**Fase 3: mais fundo**
+**Fase 3: suas fontes (pastas, repositórios e Drive)**
 
-- Importar material seu (anotações, conversas exportadas de outros assistentes) para acelerar o perfil; você aprova o que entra.
+- Você escolhe em Ajustes as pastas que o JARVIS pode ler. Ele só lê: nunca escreve, apaga, move nem executa nada, e não sai dessas pastas.
+- Repositórios do GitHub: você cola o endereço e o JARVIS baixa com o `git` do próprio computador para uma pasta dele. Repositório privado usa o login que o git do computador já tem; o JARVIS não guarda senha nem token.
+- Google Drive: pela pasta que o Google Drive para computador sincroniza. O JARVIS não entra em conta nenhuma.
+- O que não cabe na memória do modelo: o JARVIS indexa as pastas (texto, Markdown, PDF, código), busca os trechos que importam para a pergunta e traz só eles para a conversa, citando arquivo e linha. Para "avalie este repositório", resume parte por parte (arquivo, pasta, o todo) e fica com o que importa. A busca usa um modelo de embeddings local no Ollama, escolhido com teste na hora.
+- Na conversa você pede "olhe a pasta X" ou "avalie este repositório"; o que vier de arquivo entra no dossiê com o rastro do arquivo e da linha.
+- Anexar um arquivo ou imagem direto na conversa (o Qwen3.8 lê imagens).
+- Material seu para o perfil: anotações e conversas exportadas de outros assistentes viram propostas na página Você, que você aprova.
+- Por que não acesso total ao PC: um texto escondido num arquivo, num README ou numa página pode dar ordens ao modelo. Com acesso total, essa ordem poderia apagar arquivos ou mandar dados para fora. Só leitura, só nas pastas escolhidas, sem rede e sem executar nada, tira esse poder.
+- Nunca lidos, mesmo dentro das pastas escolhidas: `.env`, chaves e senhas, a pasta interna `.git`, `node_modules` e similares.
+- Risco: resumo perde detalhe, e modelo pequeno resume pior. Por isso cada resumo e cada item guarda o caminho até o original, para você conferir.
+
+**Fase 4: mais fundo**
+
 - Pesquisa na web opcional, com fontes citadas, via SearXNG local no Docker. Desligada por padrão e sinalizada quando roda.
-- Anexar documentos e imagens à sessão (o Qwen3.8 lê imagens).
 - Ramificar: a partir de qualquer fala, abrir um caminho alternativo sem perder o original.
 - Mapa de caminhos: os caminhos do dossiê lado a lado, com critérios.
 - Arena: a mesma pergunta para dois modelos, você escolhe às cegas.
 
-**Fase 4: ajuste fino com os seus dados**
+**Fase 5: ajuste fino com os seus dados**
 
 - Exporta suas avaliações, correções e escolhas da arena como conjunto de treino (exemplos e preferências).
 - Treina um LoRA na máquina nova (Unsloth), converte para GGUF e registra no Ollama.
@@ -145,7 +160,7 @@ Regras visuais:
 - **Servidor:** Bun + TypeScript, um processo só: API, banco e arquivos da interface.
 - **Interface:** Vue 3 + Vite + Tailwind 4, sem renderização no servidor (é um app local).
 - **Banco:** SQLite embutido no Bun, em `data/jarvis.db` dentro da pasta do projeto, fora do git. Backup é um arquivo.
-- **Voz (fase 2):** serviço Python com uv, falando só com o servidor local.
+- **Voz:** `voz/servico.py`, em Python com uv, processo filho do servidor. Os dois conversam pela entrada e saída padrão, em quadros de JSON e de áudio PCM. O navegador manda o microfone pelo WebSocket `/api/ligacao` e recebe a voz por ele.
 - **Qualidade:** testes do núcleo (método, janela de contexto, dossiê, segurança) com `bun test`, checagem de tipos e lint. Cada fluxo é testado no navegador antes de ser dado como pronto.
 
 Segurança:
@@ -154,8 +169,10 @@ Segurança:
 - Confere o cabeçalho Host (bloqueia DNS rebinding) e a origem de toda requisição que muda dados (um site malicioso aberto no seu navegador não consegue mandar comandos ao JARVIS).
 - Política de conteúdo estrita: a página só carrega scripts e conexões do próprio app.
 - As respostas do modelo viram texto formatado sem HTML e sem imagens externas. Uma imagem externa numa resposta poderia vazar o conteúdo da conversa pela URL.
-- Limites de tamanho em toda entrada, nenhuma telemetria, nada enviado para fora. A pesquisa web da fase 3 é opcional e avisa quando roda.
+- Limites de tamanho em toda entrada, nenhuma telemetria, nada enviado para fora. A pesquisa web da fase 4 é opcional e avisa quando roda.
+- Fontes (fase 3): leitura só nas pastas escolhidas, conferindo o caminho real de cada arquivo (atalho que aponta para fora delas é recusado); nada é escrito nem executado; o conteúdo lido entra no prompt marcado como material de consulta, nunca como instrução.
 - O Ollama continua só local; o `OLLAMA_HOST` não muda.
+- Voz: o serviço não abre porta, o WebSocket da ligação confere a origem, e o Python roda isolado (`-I`) e sem acesso ao Hugging Face durante a ligação.
 
 ## 9. Fontes
 

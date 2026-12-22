@@ -1,0 +1,533 @@
+@import 'tailwindcss';
+
+/* Mesa noturna: grafite neutro, um acento âmbar de luminária, IBM Plex. Escuro primeiro. */
+
+@custom-variant dark (&:where([data-tema='escuro'], [data-tema='escuro'] *));
+
+@theme {
+  --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --default-transition-duration: 150ms;
+  --default-transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@theme inline {
+  --color-side: var(--c-side);
+  --color-base: var(--c-base);
+  --color-card: var(--c-card);
+  --color-raised: var(--c-raised);
+  --color-fg: var(--c-fg);
+  --color-fg-2: var(--c-fg-2);
+  --color-fg-3: var(--c-fg-3);
+  --color-accent: var(--c-accent);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-on-accent: var(--c-on-accent);
+  --color-primary: var(--c-primary);
+  --color-on-primary: var(--c-on-primary);
+  --color-good: var(--c-good);
+  --color-bad: var(--c-bad);
+  --shadow-float: var(--c-shadow-float);
+  --shadow-top: var(--c-highlight);
+}
+
+:root {
+  color-scheme: dark;
+  --c-side: #0f0f10;
+  --c-base: #141415;
+  --c-card: #19191b;
+  --c-raised: #232325;
+  --c-fg: #ededed;
+  --c-fg-2: #a1a1a6;
+  --c-fg-3: #85858b;
+  --c-accent: #e8a33d;
+  --c-accent-ink: #e8a33d;
+  --c-on-accent: #1a1206;
+  --c-primary: #ededed;
+  --c-on-primary: #141415;
+  --c-good: #4cc38a;
+  --c-bad: #e5484d;
+  --c-shadow-float: 0 12px 32px rgb(0 0 0 / 0.45);
+  --c-highlight: inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+
+:root[data-tema='claro'] {
+  color-scheme: light;
+  --c-side: #f4f4f5;
+  --c-base: #fafafa;
+  --c-card: #ffffff;
+  --c-raised: #ededef;
+  --c-fg: #171717;
+  --c-fg-2: #525252;
+  --c-fg-3: #6b6b6b;
+  --c-accent: #e8a33d;
+  --c-accent-ink: #9a5b0b;
+  --c-on-accent: #1a1206;
+  --c-primary: #171717;
+  --c-on-primary: #ffffff;
+  --c-good: #16a34a;
+  --c-bad: #dc2626;
+  --c-shadow-float: 0 8px 24px rgb(0 0 0 / 0.08);
+  --c-highlight: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+  body {
+    background-color: var(--c-base);
+    color: var(--c-fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--c-fg) 16%, transparent) transparent;
+  }
+  ::selection {
+    background-color: color-mix(in oklab, var(--c-accent) 32%, transparent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+  }
+  button:not(:disabled),
+  [role='button'],
+  summary,
+  label[for] {
+    cursor: pointer;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--c-fg-3);
+  }
+}
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+    user-select: none;
+    transition-property: background-color, color, border-color, opacity, transform;
+    transition-duration: 150ms;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .btn-sm {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .btn-xs {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 13px;
+    gap: 6px;
+  }
+  .btn-icon {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+  }
+  .btn-icon-sm {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 6px;
+  }
+  .btn-primary {
+    background-color: var(--c-primary);
+    color: var(--c-on-primary);
+    box-shadow: var(--c-highlight);
+  }
+  .btn-primary:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+  .btn-secondary {
+    background-color: var(--c-raised);
+    color: var(--c-fg);
+    border: 1px solid color-mix(in oklab, var(--c-fg) 8%, transparent);
+    box-shadow: var(--c-highlight);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    border-color: color-mix(in oklab, var(--c-fg) 16%, transparent);
+    background-color: color-mix(in oklab, var(--c-fg) 10%, var(--c-raised));
+  }
+  .btn-quiet {
+    color: var(--c-fg-2);
+  }
+  .btn-quiet:hover:not(:disabled) {
+    color: var(--c-fg);
+    background-color: color-mix(in oklab, var(--c-fg) 7%, transparent);
+  }
+  .btn-danger {
+    background-color: var(--c-bad);
+    color: #fff;
+  }
+  .btn-danger:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  .field {
+    width: 100%;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background-color: var(--c-card);
+    border: 1px solid color-mix(in oklab, var(--c-fg) 10%, transparent);
+    color: var(--c-fg);
+    font-size: 14px;
+    outline: none;
+    transition: border-color 150ms;
+  }
+  .field:hover {
+    border-color: color-mix(in oklab, var(--c-fg) 16%, transparent);
+  }
+  .field:focus {
+    border-color: color-mix(in oklab, var(--c-fg) 28%, transparent);
+  }
+  textarea.field {
+    height: auto;
+    padding: 8px 12px;
+    line-height: 20px;
+    resize: none;
+  }
+  select.field {
+    padding-right: 32px;
+    appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--c-fg-3) 50%),
+      linear-gradient(135deg, var(--c-fg-3) 50%, transparent 50%);
+    background-position:
+      calc(100% - 17px) 15px,
+      calc(100% - 12px) 15px;
+    background-size:
+      5px 5px,
+      5px 5px;
+    background-repeat: no-repeat;
+  }
+
+  .keycap {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in oklab, var(--c-fg) 12%, transparent);
+    background-color: var(--c-raised);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1;
+    color: var(--c-fg-3);
+  }
+
+  /* O rastro: o número da fala de onde veio cada item do dossiê. */
+  .rastro {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in oklab, var(--c-fg) 10%, transparent);
+    background-color: var(--c-raised);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--c-fg-3);
+    transition:
+      color 150ms,
+      border-color 150ms,
+      background-color 150ms;
+  }
+  button.rastro:hover,
+  .rastro.ativo {
+    color: var(--c-accent-ink);
+    border-color: color-mix(in oklab, var(--c-accent) 50%, transparent);
+  }
+
+  .label {
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    color: var(--c-fg-2);
+  }
+  .meta {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--c-fg-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .hairline {
+    border-color: color-mix(in oklab, var(--c-fg) 8%, transparent);
+  }
+
+  /* Texto do modelo em Markdown. */
+  .prose-j {
+    font-size: 15px;
+    line-height: 24px;
+    color: var(--c-fg);
+    overflow-wrap: anywhere;
+  }
+  .prose-j > :first-child {
+    margin-top: 0;
+  }
+  .prose-j > :last-child {
+    margin-bottom: 0;
+  }
+  .prose-j p,
+  .prose-j ul,
+  .prose-j ol,
+  .prose-j pre,
+  .prose-j table,
+  .prose-j blockquote {
+    margin: 0 0 12px;
+  }
+  .prose-j h1,
+  .prose-j h2,
+  .prose-j h3,
+  .prose-j h4 {
+    font-weight: 500;
+    color: var(--c-fg);
+    margin: 24px 0 8px;
+  }
+  .prose-j h1 {
+    font-size: 22px;
+    line-height: 30px;
+  }
+  .prose-j h2 {
+    font-size: 18px;
+    line-height: 26px;
+  }
+  .prose-j h3,
+  .prose-j h4 {
+    font-size: 15px;
+    line-height: 24px;
+  }
+  .prose-j ul,
+  .prose-j ol {
+    padding-left: 22px;
+  }
+  .prose-j ul {
+    list-style: disc;
+  }
+  .prose-j ol {
+    list-style: decimal;
+  }
+  .prose-j li {
+    margin: 4px 0;
+  }
+  .prose-j li::marker {
+    color: var(--c-fg-3);
+  }
+  .prose-j strong {
+    font-weight: 600;
+  }
+  .prose-j em {
+    font-style: normal;
+    color: var(--c-fg);
+  }
+  .prose-j a {
+    color: var(--c-fg);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--c-fg) 35%, transparent);
+    text-underline-offset: 3px;
+  }
+  .prose-j a:hover {
+    text-decoration-color: var(--c-accent);
+  }
+  .prose-j code {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background-color: var(--c-raised);
+  }
+  .prose-j pre {
+    padding: 12px 16px;
+    border-radius: 10px;
+    background-color: var(--c-card);
+    border: 1px solid color-mix(in oklab, var(--c-fg) 8%, transparent);
+    overflow-x: auto;
+  }
+  .prose-j pre code {
+    padding: 0;
+    background: none;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .prose-j blockquote {
+    padding-left: 12px;
+    border-left: 2px solid color-mix(in oklab, var(--c-fg) 16%, transparent);
+    color: var(--c-fg-2);
+  }
+  .prose-j hr {
+    border: 0;
+    border-top: 1px solid color-mix(in oklab, var(--c-fg) 10%, transparent);
+    margin: 20px 0;
+  }
+  .prose-j table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-size: 14px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+  }
+  .prose-j th,
+  .prose-j td {
+    padding: 8px 12px;
+    border: 1px solid color-mix(in oklab, var(--c-fg) 10%, transparent);
+    text-align: left;
+    vertical-align: top;
+  }
+  .prose-j th {
+    font-weight: 500;
+    color: var(--c-fg-2);
+    background-color: var(--c-card);
+  }
+  .prose-j .md-img {
+    color: var(--c-fg-3);
+  }
+}
+
+/* Movimento: uma curva só, nada em loop que não esteja vivo de verdade. */
+
+@keyframes fala-destaque {
+  from {
+    background-color: color-mix(in oklab, var(--c-accent) 14%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+.fala-destacada {
+  animation: fala-destaque 1400ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes vivo {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.ponto-vivo {
+  animation: vivo 1600ms ease-in-out infinite;
+}
+
+@keyframes entra {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.entra {
+  animation: entra 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.surge-enter-active,
+.surge-leave-active {
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.surge-enter-from,
+.surge-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.gaveta-enter-active,
+.gaveta-leave-active {
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gaveta-enter-from,
+.gaveta-leave-to {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+.fundo-enter-active,
+.fundo-leave-active {
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fundo-enter-from,
+.fundo-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.gaveta-esq-enter-active,
+.gaveta-esq-leave-active {
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gaveta-esq-enter-from,
+.gaveta-esq-leave-to {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+/* Imprimir ou salvar em PDF: só o documento de consenso, em papel claro. */
+@media print {
+  :root {
+    --c-base: #ffffff;
+    --c-card: #ffffff;
+    --c-raised: #f4f4f5;
+    --c-fg: #111111;
+    --c-fg-2: #444444;
+    --c-fg-3: #666666;
+  }
+  body * {
+    visibility: hidden;
+  }
+  .documento-impresso,
+  .documento-impresso * {
+    visibility: visible;
+  }
+  .documento-impresso {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    border: 0 !important;
+    padding: 0 !important;
+  }
+}
