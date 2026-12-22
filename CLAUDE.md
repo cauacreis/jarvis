@@ -38,7 +38,7 @@ Reopen one only with new facts.
 
 ## Invariants
 
-- Local only. The server binds 127.0.0.1; Ollama stays on 127.0.0.1; no telemetry, CDNs or remote fonts; never the browser's built-in speech recognition, which sends audio to Google or Microsoft.
+- Local only. The server binds 127.0.0.1; Ollama stays on 127.0.0.1; no telemetry, CDNs or remote fonts; never the browser's built-in speech recognition, which sends audio to Google or Microsoft. `index.html` turns `spellcheck` and `writingsuggestions` off for the whole page, because Edge can send typed text to Microsoft; no field turns them back on.
 - Every state-changing route checks Host and Origin and requires JSON. Strict CSP. Model output is rendered as Markdown without HTML and without remote images.
 - The owner's data lives in `data/`, which is gitignored. Never commit it.
 - No model name hardcoded outside the tier table and the settings.

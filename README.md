@@ -67,6 +67,7 @@ O perfil e os ajustes não vão nesse arquivo. Para levar tudo, use "Cópia de s
 - Não há telemetria, CDN nem fonte de fora: a aba de rede do navegador só mostra 127.0.0.1.
 - Toda rota que muda dados confere Host e Origin e exige JSON. Isso impede que um site malicioso aberto no mesmo navegador mexa nos seus dados.
 - As respostas do modelo viram Markdown sem HTML e sem imagens externas, só com links http, https e mailto.
+- A janela do JARVIS é do Edge. O corretor e as sugestões de escrita dele ficam desligados na tela do JARVIS porque, conforme a configuração, o Edge manda o texto digitado para a Microsoft. Por isso os erros de digitação não aparecem sublinhados.
 - A voz roda neste computador: o reconhecimento de voz do navegador não é usado, porque ele manda o áudio para o Google ou a Microsoft. Depois da instalação, a ligação não usa a internet.
 
 ## Créditos da voz

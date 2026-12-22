@@ -73,7 +73,7 @@ Os comandos estão no `README.md` e no `CLAUDE.md`.
 
 Verificado no notebook, com o `qwen3:1.7b`:
 
-- 116 testes passando (`bun test`), além da checagem de tipos e do lint. Cobrem:
+- 117 testes passando (`bun test`), além da checagem de tipos e do lint. Cobrem:
   - a segurança: Host, Origin, JSON, CSP, id fora de formato e caminho para fora da pasta;
   - a fusão do dossiê: o que a pessoa fixou, editou ou apagou não volta;
   - a janela de contexto, a tabela de placas e a leitura do `nvidia-smi`;
@@ -110,6 +110,8 @@ Verificado no notebook, com o `qwen3:1.7b`:
 - A instalação da voz do zero, numa pasta nova com acento e espaço no caminho: 931 MB baixados do Hugging Face, cada arquivo conferido, e o teste final certo, em 164 s.
 - O instalador rodou de verdade no notebook em 22/12/2026, com as duas perguntas respondidas pelo usuário: atalho na área de trabalho e JARVIS fixado na barra de tarefas (Windows 11, build 26200). O pedido de fixar só é aceito depois que o atalho do menu Iniciar entra na lista de aplicativos do Windows, uns 3 s depois de criado; por isso o instalador espera. O caminho para Windows mais antigo, com o clique direito, só foi testado simulado.
 - A aba de rede mostrou só requisições para 127.0.0.1.
+- Sem internet: com a saída para a rede fechada para o servidor e para a voz, funcionaram a conversa por texto, a voz e uma ligação inteira. O servidor, a voz e o Ollama não abriram conexão para fora.
+- O Edge 159, numa janela como a do JARVIS e com perfil vazio, não enviou o texto digitado nem com o corretor ligado. O corretor foi desligado na página mesmo assim: segundo a Microsoft, o Edge pode enviar o texto, conforme a configuração.
 - `scripts\jarvis.ps1`, `JARVIS.cmd` e `scripts\parar.ps1` foram rodados de verdade, numa porta de teste, a partir desta pasta, que tem acento no caminho.
 
 Não verificado no notebook:
@@ -119,6 +121,7 @@ Não verificado no notebook:
 - O `scripts\instalar.ps1`. Rodou inteiro numa cópia limpa da pasta, em 2 minutos, com a voz baixada do zero, mas sem o ajuste do Ollama e sem o atalho, que mudariam o notebook. O winget instalando o Bun, o Ollama e o uv nunca rodou, porque os três já estavam aqui; só foi conferido que ele acha os pacotes.
 - O PDF do documento usa a impressão do navegador. O estilo de impressão existe, mas a janela de impressão não foi aberta no teste.
 - A ligação com microfone e voz de verdade, numa sala com eco. O cancelamento de eco é o do navegador; se ele falhar, o modo Aperte para falar resolve.
+- O computador inteiro sem rede, e o Edge com a conta do usuário (o teste usou um perfil vazio).
 - Como as vozes soam para uma pessoa. A escolha foi por medição; quem decide é o ouvido do usuário.
 - A ligação na máquina nova. A voz roda só no processador, então a placa fica inteira para o modelo, mas isso nunca rodou lá.
 
@@ -128,6 +131,7 @@ Limites conhecidos:
 - O servidor continua ligado depois que a janela fecha. Para desligar, rode `scripts\parar.ps1`.
 - O modelo pequeno às vezes repete a resposta anterior. Quando a nova começa igual, ela é descartada antes de aparecer, e outra é pedida sem a anterior à vista. Pedir "não repita" não serviu: ele lia o pedido em voz alta.
 - Na ligação, a resposta falada para em cinco frases ou 70 palavras na conversa solta, e em oito frases ou 110 palavras quando a pergunta pede análise.
+- Com o notebook na bateria, o Docker aberto e 1,1 GB de memória livre, a voz engasgou 2 ou 3 vezes por ligação. A causa não foi confirmada: sozinha, a voz roda na mesma velocidade de sempre.
 - Num computador lento, quem responde logo depois de o dossiê ser atualizado ainda espera (13 s no pior caso medido): o dossiê usa o mesmo modelo, e a conversa inteira precisa ser relida. Por isso ele espera uma pausa de 45 s, ou quatro mensagens juntarem.
 - O notebook não pensa antes de responder sozinho: a 13 palavras por segundo, o raciocínio levaria uns 40 s. Ele avisa e responde direto. O modo Profundo continua valendo quando escolhido.
 - Durante a ligação, o dossiê e o perfil esperam e são atualizados quando ela termina. Assim o Ollama reaproveita a leitura da conversa e responde mais rápido.

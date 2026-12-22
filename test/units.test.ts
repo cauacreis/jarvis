@@ -159,6 +159,16 @@ describe('prompts', () => {
   })
 })
 
+describe('privacidade da tela', () => {
+  test('o corretor e as sugestões do navegador ficam desligados, e nenhum campo religa', async () => {
+    const html = await Bun.file('index.html').text()
+    expect(html).toMatch(/<html[^>]* spellcheck="false"[^>]* writingsuggestions="false"/)
+    for (const file of new Bun.Glob('src/**/*.vue').scanSync('.')) {
+      expect([file, /spellcheck|writingsuggestions/i.test(await Bun.file(file).text())]).toEqual([file, false])
+    }
+  })
+})
+
 describe('configuração e rotas', () => {
   test('o Ollama precisa ser local', () => {
     expect(() => loadConfig({ OLLAMA_URL: 'http://192.168.0.10:11434' })).toThrow()
