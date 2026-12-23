@@ -7,7 +7,16 @@ export const ui = reactive({
   sidebarOpen: false,
   /** Fala destacada enquanto o ponteiro está sobre um item do dossiê. */
   hoverSeq: null as number | null,
+  /** Projeto sendo criado (sem id) ou editado; moveSession entra nele depois de criado. */
+  projectForm: null as { id: string | null; moveSession?: string } | null,
+  /** Conversa que está escolhendo um projeto. */
+  movingSession: null as string | null,
+  /** Conversa sendo arrastada na lista lateral. */
+  draggingSession: null as string | null,
 })
+
+/** O que vai junto ao arrastar uma conversa: um tipo só nosso, para não confundir com arquivo ou texto. */
+export const SESSION_DRAG = 'application/x-jarvis-sessao'
 
 export interface Toast {
   id: number
@@ -58,6 +67,15 @@ export function confirmDialog(options: {
   confirmState.current?.resolve(false)
   return new Promise((resolve) => {
     confirmState.current = { ...options, danger: options.danger ?? false, resolve }
+  })
+}
+
+/** Sem a voz instalada, oferece o caminho até ela. Devolve se a pessoa quer ir. */
+export function offerVoiceInstall(purpose: string): Promise<boolean> {
+  return confirmDialog({
+    title: 'A voz ainda não está instalada',
+    body: `Para ${purpose}, instale a voz em Ajustes. É cerca de 1 GB, baixado uma vez; depois tudo roda neste computador, sem internet.`,
+    confirmLabel: 'Ir para Ajustes',
   })
 }
 

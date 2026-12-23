@@ -83,6 +83,43 @@ function profileBlock(items: ProfileItem[]): string {
   return lines.join('\n')
 }
 
+/** O projeto a que a conversa pertence, do jeito que o modelo o vê. */
+export interface ProjectContext {
+  name: string
+  notes: string
+  /** Outras conversas do projeto, da mais recente para a mais antiga. */
+  others: { title: string; destination: string | null; decisions: string[] }[]
+}
+
+/** O bastante para lembrar do que importa, sem tomar o lugar da conversa. */
+const PROJECT_OTHERS_CHARS = 1500
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text)
+
+function projectBlock(p: ProjectContext | null | undefined): string {
+  if (!p) return ''
+  const lines = [`Esta conversa faz parte do projeto "${p.name}".`]
+  if (p.notes) lines.push(`O que a pessoa contou sobre o projeto:\n${p.notes}`)
+  const others: string[] = []
+  let used = 0
+  for (const o of p.others) {
+    const known = [
+      o.destination ? `destino: ${clip(o.destination, 160)}` : '',
+      o.decisions.length ? `decidido: ${o.decisions.slice(0, 4).map((d) => clip(d, 160)).join('; ')}` : '',
+    ].filter(Boolean)
+    if (!known.length) continue
+    const line = `- ${clip(o.title || 'Conversa sem título', 80)}: ${known.join('. ')}`
+    if (used + line.length > PROJECT_OTHERS_CHARS) break
+    others.push(line)
+    used += line.length
+  }
+  if (others.length) {
+    lines.push(
+      `O que ficou combinado em outras conversas do projeto. Use só quando ajudar nesta, não pergunte de novo e avise se algo aqui contradisser:\n${others.join('\n')}`,
+    )
+  }
+  return lines.join('\n')
+}
+
 export interface SystemPromptInput {
   kind: SessionKind
   userName: string
@@ -90,6 +127,7 @@ export interface SystemPromptInput {
   phase: Phase
   profile: ProfileItem[]
   dossierText: string
+  project?: ProjectContext | null
   today: string
   /** Numa ligação: tudo o que o modelo escrever vira fala. */
   voice?: boolean
@@ -141,6 +179,7 @@ function basePrompt(p: SystemPromptInput): string {
     METODO,
     `Etapa atual: ${PHASE_LABELS[p.phase]}. ${PHASE_GUIDE[p.phase]}`,
     profileBlock(p.profile),
+    projectBlock(p.project),
     p.dossierText ? `Dossiê da conversa até aqui ([fala N] indica de onde veio cada item):\n${p.dossierText}` : '',
   ]
     .filter(Boolean)

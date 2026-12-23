@@ -61,15 +61,19 @@ export const api = {
 }
 
 /** Lê uma resposta em NDJSON (uma linha JSON por evento) enquanto ela chega. */
-export async function* streamNdjson<T>(path: string, body: unknown, signal?: AbortSignal): AsyncGenerator<T> {
+export function streamNdjson<T>(path: string, body: unknown, signal?: AbortSignal): AsyncGenerator<T> {
+  return streamPost<T>(path, 'application/json', JSON.stringify(body ?? {}), signal)
+}
+
+/** O mesmo, mandando um arquivo em vez de JSON. */
+export function streamUpload<T>(path: string, file: Blob, signal?: AbortSignal): AsyncGenerator<T> {
+  return streamPost<T>(path, 'application/octet-stream', file, signal)
+}
+
+async function* streamPost<T>(path: string, type: string, body: BodyInit, signal?: AbortSignal): AsyncGenerator<T> {
   let res: Response
   try {
-    res = await fetch(path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body ?? {}),
-      signal,
-    })
+    res = await fetch(path, { method: 'POST', headers: { 'content-type': type }, body, signal })
   } catch (error) {
     if (signal?.aborted) throw error
     throw new ApiError(OFFLINE, 0)

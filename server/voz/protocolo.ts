@@ -2,9 +2,10 @@
 // 4 bytes de tamanho (little-endian) e o conteúdo.
 //   J  JSON: comandos e eventos
 //   A  áudio do microfone: PCM 16 bits, 16 kHz, mono
+//   T  um áudio inteiro para transcrever: 4 bytes com o número do pedido + PCM como no A
 //   P  áudio da voz: 4 bytes com o número da frase + PCM 16 bits, 24 kHz, mono
 
-export type FrameKind = 'J' | 'A' | 'P'
+export type FrameKind = 'J' | 'A' | 'P' | 'T'
 
 export interface Frame {
   kind: FrameKind
@@ -46,16 +47,24 @@ export class FrameReader {
     while (joined.byteLength - offset >= HEADER) {
       const kind = String.fromCharCode(joined[offset] as number)
       const size = new DataView(joined.buffer, joined.byteOffset + offset + 1, 4).getUint32(0, true)
-      if ((kind !== 'J' && kind !== 'A' && kind !== 'P') || size > MAX_FRAME) {
+      if (!'JAPT'.includes(kind) || size > MAX_FRAME) {
         throw new Error('Fluxo do serviço de voz corrompido.')
       }
       if (joined.byteLength - offset - HEADER < size) break
-      frames.push({ kind, payload: joined.slice(offset + HEADER, offset + HEADER + size) })
+      frames.push({ kind: kind as FrameKind, payload: joined.slice(offset + HEADER, offset + HEADER + size) })
       offset += HEADER + size
     }
     this.buffer = joined.slice(offset)
     return frames
   }
+}
+
+/** Um número na frente do som: o da frase falada ou o do áudio a transcrever. */
+export function numbered(id: number, pcm: Uint8Array): Uint8Array {
+  const out = new Uint8Array(4 + pcm.byteLength)
+  new DataView(out.buffer).setUint32(0, id, true)
+  out.set(pcm, 4)
+  return out
 }
 
 /** O áudio da voz vem com o número da frase nos 4 primeiros bytes. */

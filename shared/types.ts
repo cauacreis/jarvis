@@ -31,8 +31,21 @@ export const QUICK_ACTION_LABELS: Record<QuickAction, string> = {
   onde: 'Onde estamos',
 }
 
+/** Conversas sobre o mesmo assunto. */
+export interface Project {
+  id: string
+  name: string
+  /** O que o assistente precisa saber em todas as conversas do projeto. */
+  notes: string
+  /** Cada conversa conhece o destino e as decisões das outras do projeto. */
+  share: boolean
+  createdAt: string
+  updatedAt: string
+}
+
 export interface Session {
   id: string
+  projectId: string | null
   kind: SessionKind
   title: string
   titleLocked: boolean
@@ -44,6 +57,18 @@ export interface Session {
 }
 
 export type MessageVia = 'texto' | 'voz'
+
+/** O áudio de uma mensagem falada. O texto da mensagem é a transcrição dele. */
+export interface MessageAudio {
+  durationMs: number
+  /** O desenho do som: o volume de cada trecho, de 0 a 100. */
+  peaks: number[]
+}
+/** Quantos trechos o desenho do som tem. */
+export const AUDIO_PEAKS = 56
+/** Formatos que o app guarda e toca. */
+export const AUDIO_MIMES = ['audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/flac', 'audio/wav'] as const
+export type AudioMime = (typeof AUDIO_MIMES)[number]
 
 export interface Message {
   id: string
@@ -61,6 +86,8 @@ export interface Message {
   interrupted: boolean
   /** Digitada ou falada numa ligação. */
   via: MessageVia
+  /** Mensagem enviada como áudio na conversa. */
+  audio: MessageAudio | null
   rating: -1 | 0 | 1
   correction: string | null
   createdAt: string
@@ -384,8 +411,16 @@ export type PullEvent =
   | { type: 'error'; message: string }
 
 /** Eventos do servidor para a interface (SSE em /api/events). */
+/** O áudio enviado, enquanto é transcrito (NDJSON). */
+export type AudioEvent =
+  | { type: 'progress'; percent: number }
+  | { type: 'done'; audio: { id: string; text: string } }
+  | { type: 'error'; message: string }
+  | { type: 'ping' }
+
 export type ServerEvent =
   | { type: 'sessions' }
+  | { type: 'projects' }
   | { type: 'session'; session: Session }
   | { type: 'generating'; sessionId: string; on: boolean }
   | { type: 'message'; sessionId: string; message: Message }
@@ -402,6 +437,11 @@ export const LIMITS = {
   profileItem: 400,
   userName: 60,
   assistantName: 40,
+  projectName: 80,
+  projectNotes: 2000,
+  /** Um áudio de 15 minutos dá umas 2.200 palavras: ainda cabe na memória do modelo pequeno. */
+  audioSeconds: 15 * 60,
+  audioBytes: 30 * 1024 * 1024,
 } as const
 
 export const DEFAULT_ASSISTANT_NAME = 'JARVIS'
@@ -432,6 +472,8 @@ export interface ExportedMessage {
 
 export interface ExportedSession {
   id: string
+  /** O projeto vai junto, para a conversa chegar no lugar certo do outro lado. */
+  project: Pick<Project, 'id' | 'name' | 'notes' | 'share'> | null
   kind: SessionKind
   title: string
   titleLocked: boolean

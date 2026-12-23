@@ -1,6 +1,6 @@
 # Passagem de bastão — leia primeiro
 
-Este arquivo leva para a próxima máquina o que foi pedido, pesquisado, decidido e construído em 21/12/2026, num notebook que serve só para testar o JARVIS com modelos pequenos. Quem continuar (você ou o Claude) começa por aqui, depois lê [desenho.md](desenho.md) e [plano-fase-1.md](plano-fase-1.md).
+Este arquivo leva para a próxima máquina o que foi pedido, pesquisado, decidido e construído de 21 a 23/12/2026, num notebook que serve só para testar o JARVIS com modelos pequenos. Quem continuar (você ou o Claude) começa por aqui, depois lê [desenho.md](desenho.md) e [plano-fase-1.md](plano-fase-1.md).
 
 ## 1. O pedido
 
@@ -14,6 +14,7 @@ Nas palavras do usuário, resumidas sem perder nada:
 - Depois acrescentou: pensar também em funcionalidades de interface, conversa por voz, guardar as conversas "e tudo mais".
 - Por fim: "a IA tem que entender meu jeito de pensar".
 - Em 21/12/2026, já construindo: entregar ao JARVIS pastas, "ou dar acesso total do pc", repositórios do GitHub para ele baixar e o Drive, para ele olhar, avaliar e entender as ideias; e, quando algo for grande demais, resumir e ficar com o mais importante. Proposta (desenho, fase 3): pastas escolhidas só para leitura, repositórios pelo git do computador, Drive pela pasta sincronizada, busca e resumo por partes com o rastro até o original. Acesso total ao PC foi desaconselhado pelo risco de injeção de prompt.
+- Em 23/12/2026: "pastas de chat/projetos" e mandar áudios na conversa. Na interface, o nome é Projetos: "pastas" fica para a fase 3, quando o JARVIS vai ler pastas do computador.
 
 ## 2. Decisões tomadas
 
@@ -69,11 +70,17 @@ Nas palavras do usuário, resumidas sem perder nada:
 - **O teste da máquina.** O JARVIS lê as peças (processador, placas de vídeo de qualquer marca, memória e espaço livre) e mede cada modelo instalado: tempo até a primeira palavra e palavras por segundo. Recomenda o mais forte que passa. Para texto, o mínimo é 4 palavras por segundo e a primeira palavra em até 12 s; para a ligação, 5 palavras por segundo e até 4 s. Só a memória de placa NVIDIA conta para a tabela de placas.
 - **A ligação (a fase 2, antecipada).** Botão Ligar em cada sessão: conversa por voz, tudo local, e cada fala fica salva na sessão com a marca de microfone. Como funciona está em `docs/desenho.md` §6.
 
+**Em 23/12/2026 entraram os projetos e os áudios na conversa:**
+
+- **Projetos.** Agrupam conversas na lateral, com página própria. O texto do projeto vai em toda conversa dele. O destino e as decisões das outras conversas também vão, até 1.500 letras, mas só o que a pessoa disse, editou ou fixou: um palpite do assistente numa conversa não vira combinado nas outras. Essa troca se desliga por projeto. Excluir um projeto não apaga as conversas dele.
+- **Áudios.** Gravados na caixa de mensagem ou anexados, até 15 minutos. O navegador abre o arquivo e o reduz para 16 kHz; o servidor transcreve em partes de até 18 s, cortadas nas pausas, com o mesmo reconhecimento da ligação. O modelo lê o texto e sabe que veio de um áudio.
+- **O destino precisa vir da pessoa.** O modelo pequeno inventava o cenário final ("testar com 10 restaurantes") e dizia que tinha saído da fala 1. Agora o destino só entra no dossiê se pelo menos 20% das palavras dele estiverem no que a pessoa disse, ou na fala do assistente que ela respondeu.
+
 Os comandos estão no `README.md` e no `CLAUDE.md`.
 
 Verificado no notebook, com o `qwen3:1.7b`:
 
-- 117 testes passando (`bun test`), além da checagem de tipos e do lint. Cobrem:
+- 133 testes passando (`bun test`), além da checagem de tipos e do lint. Cobrem:
   - a segurança: Host, Origin, JSON, CSP, id fora de formato e caminho para fora da pasta;
   - a fusão do dossiê: o que a pessoa fixou, editou ou apagou não volta;
   - a janela de contexto, a tabela de placas e a leitura do `nvidia-smi`;
@@ -82,7 +89,9 @@ Verificado no notebook, com o `qwen3:1.7b`:
   - o teste da máquina: a leitura das peças no Windows e no `nvidia-smi`, a nota de velocidade e a recomendação;
   - a voz: texto para fala, o protocolo com o serviço de voz, as rotas, a recusa da ligação sem a origem certa e a ligação inteira com uma voz falsa (turno normal, falar por cima, "uhum" que não interrompe, barulho, fala emendada e eco);
   - o ritmo: separar conversa solta de pedido de análise, o aviso de que vai pensar, a reação quando demora, a leitura antecipada e a resposta repetida que é descartada;
-  - exportar e importar conversas num segundo JARVIS vazio: falas, avaliações, dossiê e documento iguais, sem duplicar ao importar de novo, cópia quando a conversa mudou nos dois lados e arquivo errado recusado sem gravar nada.
+  - exportar e importar conversas num segundo JARVIS vazio: falas, avaliações, dossiê e documento iguais, sem duplicar ao importar de novo, cópia quando a conversa mudou nos dois lados e arquivo errado recusado sem gravar nada;
+  - os projetos: criar, mover, excluir sem perder conversa, levar na exportação, e o que cada conversa sabe das outras;
+  - os áudios: envio, limites, formato recusado, corrigir o texto sem perder o som, áudio sem fala, cópia de segurança, e uma conversa que não disputa o modelo com a resposta de outra.
 - Percorrido no navegador:
   - primeiro uso;
   - conversa em stream;
@@ -100,6 +109,10 @@ Verificado no notebook, com o `qwen3:1.7b`:
   - Ajustes > Voz, com a amostra de cada voz;
   - o aviso quando o navegador não libera o microfone;
   - uma ligação inteira com um microfone simulado, porque o navegador embutido do Claude Code bloqueia o microfone de verdade.
+- Projetos, no navegador: criar, conversar dentro, arrastar uma conversa para o projeto e de volta, mover pelo menu, editar, buscar, excluir, tela de celular e tema claro. Com o modelo de verdade, uma decisão tomada numa conversa foi lembrada em outra, e um assunto sem relação não se misturou.
+- Áudios, no Edge de verdade com um microfone simulado: gravar, ouvir antes, descartar, enviar, ouvir depois de recarregar a página, anexar OGG, MP3 e M4A, corrigir o texto e receber outra resposta. Arquivo de 40 minutos e áudio sem fala são recusados com aviso, sem deixar conversa vazia para trás.
+  - Um minuto de áudio levou 9,6 s para virar texto, e dez segundos, 0,9 s, com memória livre. Com o computador apertado (de 0,6 a 2,6 GB livres), o mesmo minuto levou de 28 a 60 s.
+  - Numa fala gravada de 8,5 s, a resposta começou 1,4 s depois do envio: o reconhecimento carrega enquanto a pessoa fala.
 - Ligações de verdade contra o servidor, com o Ollama, o Parakeet e o Pocket TTS reais e falas gravadas:
   - do fim da fala até a voz começar: de 1,9 a 3,2 s neste notebook (com o Whisper e o Kokoro, de 6,5 a 7 s). São 0,7 a 0,9 s para perceber o fim e transcrever, cerca de 1 s até a primeira palavra do modelo e 1 s até o som;
   - quando a pergunta pede análise, o aviso ("deixa eu pensar nisso um instante") sai em 1 a 2 s;
@@ -121,6 +134,7 @@ Não verificado no notebook:
 - O `scripts\instalar.ps1`. Rodou inteiro numa cópia limpa da pasta, em 2 minutos, com a voz baixada do zero, mas sem o ajuste do Ollama e sem o atalho, que mudariam o notebook. O winget instalando o Bun, o Ollama e o uv nunca rodou, porque os três já estavam aqui; só foi conferido que ele acha os pacotes.
 - O PDF do documento usa a impressão do navegador. O estilo de impressão existe, mas a janela de impressão não foi aberta no teste.
 - A ligação com microfone e voz de verdade, numa sala com eco. O cancelamento de eco é o do navegador; se ele falhar, o modo Aperte para falar resolve.
+- O áudio na conversa com o microfone e a voz do usuário. O teste usou um microfone simulado e falas gravadas.
 - O computador inteiro sem rede, e o Edge com a conta do usuário (o teste usou um perfil vazio).
 - Como as vozes soam para uma pessoa. A escolha foi por medição; quem decide é o ouvido do usuário.
 - A ligação na máquina nova. A voz roda só no processador, então a placa fica inteira para o modelo, mas isso nunca rodou lá.
@@ -131,20 +145,23 @@ Limites conhecidos:
 - O servidor continua ligado depois que a janela fecha. Para desligar, rode `scripts\parar.ps1`.
 - O modelo pequeno às vezes repete a resposta anterior. Quando a nova começa igual, ela é descartada antes de aparecer, e outra é pedida sem a anterior à vista. Pedir "não repita" não serviu: ele lia o pedido em voz alta.
 - Na ligação, a resposta falada para em cinco frases ou 70 palavras na conversa solta, e em oito frases ou 110 palavras quando a pergunta pede análise.
-- Com o notebook na bateria, o Docker aberto e 1,1 GB de memória livre, a voz engasgou 2 ou 3 vezes por ligação. A causa não foi confirmada: sozinha, a voz roda na mesma velocidade de sempre.
+- Memória apertada deixa a voz lenta. Com o Docker e o Chrome abertos e 1,1 GB livre, ela engasgou 2 ou 3 vezes por ligação. Em 23/12/2026, na mesma ligação, entender uma fala levou 4,9 s com 0,6 a 1,2 GB livres e 0,2 s com 4 GB livres. Fechar programas pesados resolve.
+- Os áudios ficam no banco, com o arquivo original se ele tiver até 10 MB; acima disso, fica a versão reduzida. A exportação leva só o texto; a cópia de segurança leva o som.
+- Durante uma ligação, não dá para mandar áudio: o reconhecimento está ocupado.
+- Com a troca entre conversas ligada, o modelo pequeno às vezes puxa um assunto do projeto para onde não cabia (1 em 6 perguntas de teste).
 - Num computador lento, quem responde logo depois de o dossiê ser atualizado ainda espera (13 s no pior caso medido): o dossiê usa o mesmo modelo, e a conversa inteira precisa ser relida. Por isso ele espera uma pausa de 45 s, ou quatro mensagens juntarem.
 - O notebook não pensa antes de responder sozinho: a 13 palavras por segundo, o raciocínio levaria uns 40 s. Ele avisa e responde direto. O modo Profundo continua valendo quando escolhido.
 - Durante a ligação, o dossiê e o perfil esperam e são atualizados quando ela termina. Assim o Ollama reaproveita a leitura da conversa e responde mais rápido.
 - O reconhecimento em 8 bits devolve palavras sem sentido em processador sem VNNI, como o do notebook, se a opção `session.x64quantprecision` sair do `voz/servico.py`.
 - O reconhecimento escolhe o idioma sozinho e errava em falas curtas ("oi" virava "ой"). Por isso cada fala vai atrás de um trechinho gravado em português (`voz/prefixo.wav`), que é descartado depois.
-- O banco está na versão 2: cada mensagem guarda se veio por texto ou por voz. A migração é automática e faz backup antes.
+- O banco está na versão 3: a 2 guarda se cada mensagem veio por texto ou por voz; a 3 trouxe os projetos e os áudios. A migração é automática e faz backup antes.
 
 ## 5. Na máquina nova: adaptar, não reescrever
 
 1. Instale o driver NVIDIA recente e o Git (`winget install Git.Git`). O resto, o `JARVIS.cmd` instala.
 2. Clone o repositório na pasta Documentos: `git clone https://github.com/cauacreis/jarvis.git "JARVIS 2.0"`.
 3. Para ter as skills de design, copie a pasta `.gemini\config` do notebook e ligue a unslop: `New-Item -ItemType Junction -Path "$HOME\.claude\skills\unslop" -Target "$HOME\.gemini\config\skills\unslop"`.
-4. Para levar só as conversas feitas no notebook, use Exportar conversas em Ajustes no notebook e Importar conversas na máquina nova; elas se juntam às que já houver lá. Para levar também o perfil e os ajustes, use a cópia de segurança e a restauração, que troca tudo. A pasta `data/` não vai pelo git.
+4. Para levar só as conversas feitas no notebook, use Exportar conversas em Ajustes no notebook e Importar conversas na máquina nova; elas se juntam às que já houver lá, com os projetos. Para levar também os áudios, o perfil e os ajustes, use a cópia de segurança e a restauração, que troca tudo. A pasta `data/` não vai pelo git.
 5. Dê dois cliques no `JARVIS.cmd`. Na primeira vez ele pergunta se vai para a área de trabalho, para a barra de tarefas ou para as duas, e então instala pelo winget o Bun, o Ollama e o uv, liga o flash attention e o cache de contexto em 8 bits no Ollama, instala as dependências, monta a interface e instala a voz. Depois abre o JARVIS.
 6. Abra o JARVIS. O primeiro uso lê as peças, propõe o modelo da tabela, baixa e ajusta o contexto até o modelo caber na placa. Depois, rode o teste de velocidade em Ajustes > Trocar de modelo para confirmar a escolha.
 7. Valide o que o notebook não consegue validar:
@@ -156,6 +173,7 @@ Limites conhecidos:
    - uma ligação real, com fone e sem fone;
    - o tempo do fim da sua fala até a voz começar (no notebook, de 1,9 a 3,2 s);
    - se a voz engasga enquanto o modelo grande responde;
+   - um áudio de um minuto na conversa (no notebook, 9,6 s para virar texto, com memória livre);
    - a espera pela primeira palavra logo depois de o dossiê ser atualizado, numa conversa longa. Se incomodar, a saída é a extração continuar a mesma conversa, para o Ollama reaproveitar a leitura, com o dossiê no fim do prompt e não no começo;
    - o modo Automático: com o modelo respondendo a 17 palavras por segundo ou mais, ele passa a pensar sozinho nas perguntas difíceis do texto; na ligação, a partir de 42. Os limites estão em `server/jarvis/ritmo.ts`.
    Se nenhuma voz convencer, é aqui que vale testar a variante `portuguese_24l`, o Qwen3-TTS e o Chatterbox pt-BR.

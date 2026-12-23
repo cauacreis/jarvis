@@ -1,8 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Archive, ArchiveRestore, ArrowDown, CircleAlert, Download, FileText, Menu, PanelRight, Phone, Trash2 } from 'lucide-vue-next'
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  CircleAlert,
+  Download,
+  FileText,
+  FolderInput,
+  Menu,
+  PanelRight,
+  Phone,
+  Trash2,
+} from 'lucide-vue-next'
 import { api } from '@/api'
+import type { Clip } from '@/audio'
 import CallPanel from '@/components/CallPanel.vue'
 import { call, endCall, startCall } from '@/call'
 import type { DepthChoice, QuickAction } from '@shared/types'
@@ -20,19 +33,23 @@ import {
   concludeSession,
   deleteSession,
   dismissStreamError,
+  dropIfBlank,
   editLast,
   isBusy,
   loadSession,
   preferredDepth,
+  projectById,
   regenerate,
   renameSession,
   reopenSession,
+  sendClip,
   sendMessage,
+  sessionTitle,
   setSessionStatus,
   stopReply,
   store,
 } from '@/store'
-import { confirmDialog, confirmState, fullDate, prefersReducedMotion, toast, toastError, ui, type MenuItem } from '@/ui'
+import { confirmDialog, confirmState, fullDate, offerVoiceInstall, prefersReducedMotion, toast, toastError, ui, type MenuItem } from '@/ui'
 
 const props = defineProps<{ id: string }>()
 const route = useRoute()
@@ -59,14 +76,16 @@ const titleInput = ref<HTMLInputElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
 const stuck = ref(true)
 
-const title = computed(() => session.value?.title || (session.value?.kind === 'apresentacao' ? 'Apresentação' : 'Nova sessão'))
+const title = computed(() => (session.value ? sessionTitle(session.value) : 'Nova sessão'))
+const project = computed(() => (session.value?.projectId ? projectById(session.value.projectId) : null))
 // Refazer só vale para a última fala, e só se ela for do assistente.
 const lastAssistantId = computed(() => {
   const last = messages.value.at(-1)
   return last?.role === 'assistant' ? last.id : undefined
 })
 const lastUserId = computed(() => messages.value.findLast((m) => m.role === 'user')?.id)
-const unanswered = computed(() => messages.value.at(-1)?.role === 'user')
+const sending = computed(() => store.sending[props.id] ?? null)
+const unanswered = computed(() => messages.value.at(-1)?.role === 'user' && !sending.value)
 const nextSeq = computed(() => (messages.value.at(-1)?.seq ?? 0) + 1)
 const hasDocument = computed(() => !!detail.value?.document || !!concluding.value)
 
@@ -133,6 +152,10 @@ function onSubmit(payload: { content: string; depth: DepthChoice }) {
   stuck.value = true
   void sendMessage(props.id, payload)
 }
+function onAudio(clip: Clip, depth: DepthChoice) {
+  stuck.value = true
+  void sendClip(props.id, clip, depth)
+}
 function onAction(action: QuickAction, depth: DepthChoice) {
   stuck.value = true
   void sendMessage(props.id, { action, depth })
@@ -158,12 +181,7 @@ function prepareVoice() {
 
 async function onCall() {
   if (!store.status?.voiceInstalled) {
-    const ok = await confirmDialog({
-      title: 'A voz ainda não está instalada',
-      body: 'Para conversar por voz, instale a voz em Ajustes. É cerca de 1 GB, baixado uma vez; depois tudo roda neste computador, sem internet.',
-      confirmLabel: 'Ir para Ajustes',
-    })
-    if (ok) void router.push('/ajustes')
+    if (await offerVoiceInstall('conversar por voz')) void router.push('/ajustes')
     return
   }
   void startCall(props.id, store.status.settings.voice.mode)
@@ -239,6 +257,15 @@ const menu = computed<MenuItem[]>(() => {
       },
     },
   ]
+  if (isIdea.value) {
+    items.unshift({
+      label: project.value ? 'Mudar de projeto' : 'Mover para um projeto',
+      icon: FolderInput,
+      run: () => {
+        ui.movingSession = props.id
+      },
+    })
+  }
   if (session.value?.status === 'arquivada') {
     items.push({ label: 'Desarquivar', icon: ArchiveRestore, run: () => void archive('ativa') })
   } else if (session.value?.status === 'ativa') {
@@ -266,8 +293,9 @@ async function remove() {
   })
   if (!ok) return
   try {
+    const back = project.value ? `/p/${project.value.id}` : '/'
     await deleteSession(props.id)
-    void router.push('/')
+    void router.push(back)
   } catch (error) {
     toastError(error)
   }
@@ -306,6 +334,7 @@ onBeforeUnmount(() => {
   ui.hoverSeq = null
   // A ligação é desta conversa: sair dela encerra a ligação.
   if (inCall.value) endCall()
+  else void dropIfBlank(props.id).catch(() => {})
 })
 watch(
   () => props.id,
@@ -324,6 +353,16 @@ watch(
           <button type="button" class="btn btn-quiet btn-icon md:hidden" aria-label="Abrir a lista de sessões" @click="ui.sidebarOpen = true">
             <Menu :size="16" :stroke-width="1.5" />
           </button>
+          <template v-if="project">
+            <RouterLink
+              :to="`/p/${project.id}`"
+              class="max-w-[40%] shrink-0 truncate rounded-md px-1 text-[13px] text-fg-3 transition-colors hover:text-fg-2"
+              :title="`Projeto ${project.name}`"
+            >
+              {{ project.name }}
+            </RouterLink>
+            <span class="shrink-0 text-fg/25" aria-hidden="true">/</span>
+          </template>
           <input
             v-if="editingTitle"
             ref="titleInput"
@@ -425,6 +464,7 @@ watch(
               :message="message"
               :can-regenerate="message.id === lastAssistantId && !busy && !concluded && ready"
               :can-edit="message.id === lastUserId && !busy && !concluded && ready"
+              :listening="sending?.messageId === message.id ? sending.percent : undefined"
               @regenerate="onRegenerate"
               @edit="onEdit"
             />
@@ -487,12 +527,14 @@ watch(
             <ChatComposer
               v-else-if="session"
               :draft-key="id"
+              :session-id="id"
               :kind="session.kind"
               :busy="busy"
               :disabled="!ready"
               :placeholder="placeholder"
               autofocus
               @submit="onSubmit"
+              @audio="onAudio"
               @action="onAction"
               @stop="onStop"
             />

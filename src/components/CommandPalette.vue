@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
-import { FileText, MessageSquare, Search, SlidersHorizontal, SquarePen, UserRound } from 'lucide-vue-next'
+import { FileText, Folder, FolderPlus, MessageSquare, Search, SlidersHorizontal, SquarePen, UserRound } from 'lucide-vue-next'
 import type { Session } from '@shared/types'
 import { api } from '@/api'
-import { store } from '@/store'
+import { projectById, sessionTitle, store } from '@/store'
 import { normalize, ui, when } from '@/ui'
 
 interface Entry {
@@ -31,12 +31,14 @@ function go(path: string) {
   close()
   void router.push(path)
 }
-function sessionTitle(session: Session) {
-  return session.title || (session.kind === 'apresentacao' ? 'Apresentação' : 'Nova sessão')
+function newProject() {
+  close()
+  ui.projectForm = { id: null }
 }
 
 const actions: Entry[] = [
   { key: 'nova', group: 'Ações', label: 'Nova sessão', icon: SquarePen, run: () => go('/') },
+  { key: 'projeto', group: 'Ações', label: 'Novo projeto', icon: FolderPlus, run: newProject },
   { key: 'voce', group: 'Ações', label: 'Você', icon: UserRound, run: () => go('/voce') },
   { key: 'ajustes', group: 'Ações', label: 'Ajustes', icon: SlidersHorizontal, run: () => go('/ajustes') },
 ]
@@ -44,6 +46,10 @@ const actions: Entry[] = [
 const entries = computed<Entry[]>(() => {
   const q = normalize(query.value)
   const matching = actions.filter((a) => !q || normalize(a.label).includes(q))
+  const projects = store.projects
+    .filter((p) => !q || normalize(p.name).includes(q))
+    .slice(0, 5)
+    .map((p): Entry => ({ key: p.id, group: 'Projetos', label: p.name, icon: Folder, run: () => go(`/p/${p.id}`) }))
   const byTitle = store.sessions.filter((s) => !q || normalize(sessionTitle(s)).includes(q)).slice(0, 8)
   const shown = new Set(byTitle.map((s) => s.id))
   const byContent = q ? found.value.filter((s) => !shown.has(s.id)).slice(0, 6) : []
@@ -53,11 +59,11 @@ const entries = computed<Entry[]>(() => {
       key: session.id,
       group,
       label: sessionTitle(session),
-      meta: when(session.updatedAt),
+      meta: [session.projectId && projectById(session.projectId)?.name, when(session.updatedAt)].filter(Boolean).join(' · '),
       icon: session.status === 'concluida' ? FileText : MessageSquare,
       run: () => go(`/s/${session.id}`),
     })
-  return [...matching, ...byTitle.map(toEntry('Sessões')), ...byContent.map(toEntry('Na conversa'))]
+  return [...matching, ...projects, ...byTitle.map(toEntry('Sessões')), ...byContent.map(toEntry('Na conversa'))]
 })
 
 const activeId = computed(() => {
@@ -134,7 +140,7 @@ function onKeydown(event: KeyboardEvent) {
             ref="input"
             v-model="query"
             class="h-full min-w-0 flex-1 bg-transparent text-[15px] outline-none"
-            placeholder="Buscar sessões e ações"
+            placeholder="Buscar sessões, projetos e ações"
             role="combobox"
             aria-expanded="true"
             aria-controls="paleta-lista"
@@ -164,7 +170,7 @@ function onKeydown(event: KeyboardEvent) {
             >
               <component :is="entry.icon" :size="16" :stroke-width="1.5" class="shrink-0 text-fg-3" />
               <span class="min-w-0 flex-1 truncate">{{ entry.label }}</span>
-              <span v-if="entry.meta" class="meta shrink-0">{{ entry.meta }}</span>
+              <span v-if="entry.meta" class="meta max-w-[45%] shrink-0 truncate">{{ entry.meta }}</span>
             </li>
           </template>
           <li v-if="!entries.length" class="px-2.5 py-6 text-center text-[13px] text-fg-3">Nada encontrado</li>

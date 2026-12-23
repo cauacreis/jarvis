@@ -9,6 +9,7 @@ Conversa com o servidor do app pela entrada e saída padrão, em quadros de
 1 byte de tipo, 4 bytes de tamanho (little-endian) e o conteúdo:
   J  JSON: comandos (servidor -> serviço) e eventos (serviço -> servidor)
   A  áudio do microfone: PCM 16 bits, 16 kHz, mono
+  T  um áudio inteiro para transcrever: 4 bytes com o número do pedido + PCM como no A
   P  áudio da voz: 4 bytes com o número da frase + PCM 16 bits, 24 kHz, mono.
      Uma frase chega em vários quadros; o evento voz_fim diz que ela acabou.
 
@@ -510,6 +511,98 @@ class Ouvido:
             self.saida.evento(ev="final", texto=texto, segundosFala=duracao, segundosTranscricao=resultado["segundos"])
 
 
+class Ditado:
+    """Um áudio inteiro, de uma mensagem: corta nas pausas, transcreve em partes e avisa o andamento."""
+
+    PARTE_MAX_S = 18.0  # o reconhecimento acerta mais em trechos curtos
+    PARTE_MIN_S = 4.0
+    PAUSA_MS = 320
+    PARAGRAFO_MS = 2500  # pausa longa: o assunto respirou, e o texto também
+    BUSCA_S = 4.0
+
+    def __init__(self, saida: Saida, transcritor: Transcritor, detector: Detector, np):
+        self.saida = saida
+        self.transcritor = transcritor
+        self.detector = detector
+        self.np = np
+        self.fila = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ditado")
+        self.cancelados: set = set()
+
+    def pedir(self, ident: int, pcm: bytes) -> None:
+        self.fila.submit(self.transcrever, ident, pcm)
+
+    def cancelar(self, ident: int) -> None:
+        self.cancelados.add(ident)
+
+    def transcrever(self, ident: int, pcm: bytes) -> None:
+        np = self.np
+        inicio = time.perf_counter()
+        try:
+            audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+            texto, pos = "", 0
+            while pos < len(audio):
+                if ident in self.cancelados:
+                    return
+                fim, tem_fala, pausa_longa = self.cortar(audio, pos)
+                if tem_fala:
+                    parte = self.transcritor.pedir(audio[pos:fim]).result()["texto"]
+                    if parte:
+                        texto += parte + ("\n\n" if pausa_longa else " ")
+                pos = fim
+                self.saida.evento(ev="transcricao", id=ident, feito=round(pos / len(audio), 3))
+            texto = re.sub(r" *\n\n *", "\n\n", texto).strip()
+            self.saida.evento(ev="transcricao_fim", id=ident, texto=texto, segundos=round(time.perf_counter() - inicio, 2))
+        except Exception as erro:
+            self.saida.evento(ev="transcricao_erro", id=ident, mensagem=str(erro))
+        finally:
+            self.cancelados.discard(ident)
+
+    def cortar(self, audio, pos: int):
+        """Onde a parte que começa em pos acaba: (fim, tem fala, acaba numa pausa longa).
+
+        De preferência na última pausa antes do limite; sem pausa, no ponto mais quieto perto dele.
+        """
+        np = self.np
+        trecho = audio[pos : pos + int(self.PARTE_MAX_S * TAXA_MIC)]
+        self.detector.zerar()
+        probs = np.array([p for _, p in self.detector.alimentar(trecho)], dtype=np.float32)
+        ultimo = pos + len(trecho) >= len(audio)
+        if not len(probs):
+            return len(audio), False, False
+        quieto = probs < Ouvido.SILENCIO
+        corte, i = None, 0
+        while i < len(probs):
+            if not quieto[i]:
+                i += 1
+                continue
+            j = i
+            while j < len(probs) and quieto[j]:
+                j += 1
+            duracao = (j - i) * PEDACO_MS
+            meio = (i + j) // 2
+            fala_antes = self.tem_fala(probs[:i])
+            if fala_antes and duracao >= self.PARAGRAFO_MS and j < len(probs):
+                return pos + meio * PEDACO, True, True
+            if duracao >= self.PAUSA_MS and meio * PEDACO_MS >= self.PARTE_MIN_S * 1000:
+                corte = meio
+            i = j
+        if ultimo:
+            return len(audio), self.tem_fala(probs), False
+        if corte is None:
+            busca = int(self.BUSCA_S * 1000 / PEDACO_MS)
+            corte = len(probs) - busca + int(np.argmin(np.convolve(probs[-busca:], np.ones(3) / 3, "same")))
+        return pos + max(1, corte) * PEDACO, self.tem_fala(probs[:corte]), False
+
+    @staticmethod
+    def tem_fala(probs) -> bool:
+        seguidos = 0
+        for p in probs:
+            seguidos = seguidos + 1 if p >= Ouvido.LIMIAR else 0
+            if seguidos >= Ouvido.INICIO:
+                return True
+        return False
+
+
 # Falar
 
 
@@ -711,20 +804,33 @@ def servir(args) -> None:
 
         inicio = time.perf_counter()
         ter_prioridade()
-        # Ouvir e falar carregam juntos: a espera é a do mais lento, não a soma.
+        # Ouvir e falar carregam juntos: a espera é a do mais lento, não a soma. Para
+        # transcrever um áudio, só o ouvir é carregado: é mais rápido e ocupa menos memória.
         with ThreadPoolExecutor(max_workers=2) as par:
             ouvir = par.submit(carregar_parakeet, args.modelos)
-            falar = par.submit(carregar_pocket, args.modelos)
-            parakeet, pocket = ouvir.result(), falar.result()
+            falar = None if args.so_ouvir else par.submit(carregar_pocket, args.modelos)
+            parakeet, pocket = ouvir.result(), falar.result() if falar else None
         transcritor = Transcritor(parakeet, ler_wav(os.path.join(AQUI, "prefixo.wav"), np), np)
         transcritor.transcrever(np.zeros(TAXA_MIC, dtype=np.float32))  # a primeira vez é a mais lenta
         ouvido = Ouvido(saida, transcritor, Detector(args.modelos), np)
-        voz = Voz(saida, pocket, args.modelos, np)
+        ditado = Ditado(saida, transcritor, Detector(args.modelos), np)
+        voz = Voz(saida, pocket, args.modelos, np) if pocket else None
     except Exception as erro:
         saida.evento(ev="erro", mensagem=str(erro), fatal=True)
         return
 
     saida.evento(ev="pronto", vozes=list(VOZES), segundosCarga=round(time.perf_counter() - inicio, 1))
+    carregando = False
+
+    def preparar_voz() -> None:
+        nonlocal voz, carregando
+        try:
+            voz = Voz(saida, carregar_pocket(args.modelos), args.modelos, np)
+            saida.evento(ev="voz_pronta")
+        except Exception as erro:
+            saida.evento(ev="voz_falhou", mensagem=str(erro))
+        finally:
+            carregando = False
 
     while True:
         try:
@@ -737,6 +843,9 @@ def servir(args) -> None:
             if tipo == b"A":
                 ouvido.alimentar(dados)
                 continue
+            if tipo == b"T":
+                ditado.pedir(struct.unpack("<I", dados[:4])[0], dados[4:])
+                continue
             if tipo != b"J":
                 continue
             cmd = json.loads(dados.decode("utf-8"))
@@ -747,6 +856,20 @@ def servir(args) -> None:
                 ouvido.apertar(bool(cmd.get("baixo")))
             elif nome == "zerar":
                 ouvido.zerar()
+            elif nome == "cancelar_transcricao":
+                ditado.cancelar(int(cmd["id"]))
+            elif nome == "sair":
+                return
+            elif nome == "acordar":
+                transcritor.pedir(np.zeros(TAXA_MIC, dtype=np.float32))
+            elif nome == "preparar_voz":
+                if voz is not None:
+                    saida.evento(ev="voz_pronta")
+                elif not carregando:
+                    carregando = True
+                    threading.Thread(target=preparar_voz, name="carregar-voz", daemon=True).start()
+            elif voz is None:
+                continue
             elif nome == "falar":
                 voz.pedir(int(cmd["id"]), str(cmd["texto"]), str(cmd.get("voz", VOZES[0])), float(cmd.get("velocidade", 1.0)))
             elif nome == "aquecer":
@@ -755,8 +878,6 @@ def servir(args) -> None:
                 voz.calar()
             elif nome == "segurar":
                 voz.segurar(bool(cmd.get("on")))
-            elif nome == "sair":
-                return
         except Exception as erro:
             saida.evento(ev="erro", mensagem=str(erro))
 
@@ -791,6 +912,7 @@ def medir(args) -> None:
 def main() -> None:
     partes = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     partes.add_argument("--modelos", required=True)
+    partes.add_argument("--so-ouvir", action="store_true")
     partes.add_argument("--preparar", action="store_true")
     partes.add_argument("--medir", action="store_true")
     args = partes.parse_args()

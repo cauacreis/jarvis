@@ -70,6 +70,8 @@ Painel ao lado da conversa com o que o JARVIS já entendeu da ideia, atualizado 
 
 Cada item leva uma marca com o número da fala de onde saiu; clicar rola a conversa até ela. Você pode corrigir, apagar ou fixar qualquer item, e a correção vale para o JARVIS dali em diante.
 
+O que é seu só entra se veio de você: um fato precisa sair de uma fala sua, e o destino precisa usar palavras suas ou do que você respondeu. Sem isso, um modelo pequeno inventa o cenário final por você.
+
 Por baixo, o dossiê é a memória de trabalho. Depois de cada resposta, uma segunda chamada ao modelo, com saída em JSON validada por esquema, atualiza o dossiê. Quando a conversa passa do que cabe no contexto, as falas antigas saem da janela e o dossiê fica no lugar delas, então sessões longas não perdem o fio.
 
 ## 5. O seu jeito de pensar
@@ -95,6 +97,10 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - Etapas e dossiê ao vivo, editável, com o rastro de cada item
 - Perfil do seu jeito de pensar: conversa de apresentação, observações que você aprova, página Você
 - Sessões salvas no seu computador: lista, busca, renomear, arquivar e excluir
+- Projetos, para juntar as conversas de um mesmo assunto
+  - Na lateral, abrem e fecham; as conversas entram arrastadas, pelo menu ou nascendo na página do projeto
+  - O texto do projeto vale para todas as conversas dele. O destino e as decisões de uma conversa chegam às outras, só com o que você disse, editou ou fixou. Dá para desligar essa troca por projeto
+  - Excluir um projeto devolve as conversas à lista; nada se perde
 - Encerrar e consolidar: documento final da decisão, em Markdown e PDF
 - Avaliar respostas (boa ou ruim) e escrever como deveria ter sido: é a matéria-prima do ajuste fino
 - Primeiro uso guiado: detecta a placa, baixa o modelo com progresso, faz o ajuste do motor e começa pela conversa de apresentação
@@ -115,6 +121,7 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - Na ligação, o modelo recebe o pedido de até três frases, ou oito quando a pergunta pede análise, sem Markdown. A resposta falada para em cinco frases ou 70 palavras, ou em oito frases ou 110 palavras.
 - Ouvir: o Silero VAD detecta a fala e o Parakeet TDT v3 transcreve, preso ao português, em décimos de segundo. Enquanto você fala, o que já deu para entender aparece na tela.
 - Falar: Pocket TTS, com oito vozes e velocidade ajustável. O som sai em fluxo, antes de a frase estar inteira; se um pedaço atrasar, a folga cresce sozinha para a voz não engasgar.
+- Áudio na conversa, sem ligação: você grava na caixa de mensagem ou anexa um arquivo de até 15 minutos. Ele vira texto em partes, cortadas nas pausas, e a resposta começa logo depois. O som fica guardado com o texto, para ouvir de novo, e o texto se corrige sem perder o som. O modelo sabe que veio de um áudio e pode ter palavra trocada.
 - A voz roda só no processador, também na máquina com placa: a placa fica para o modelo.
 - Tudo local: um serviço em Python, gerenciado pelo uv, que o servidor liga como processo filho e com quem conversa pela entrada e saída padrão, sem porta de rede. Os modelos são baixados uma vez, na instalação (Hugging Face, com versão fixa e SHA-256 conferido em cada arquivo); durante a ligação nada sai do computador. Não uso o reconhecimento de voz do Chrome ou do Edge, que envia o áudio para servidores do Google ou da Microsoft.
 
@@ -168,7 +175,7 @@ Regras visuais:
 - **Motor de modelos:** Ollama, na versão mais recente, API nativa em 127.0.0.1:11434.
 - **Servidor:** Bun + TypeScript, um processo só: API, banco e arquivos da interface.
 - **Interface:** Vue 3 + Vite + Tailwind 4, sem renderização no servidor (é um app local).
-- **Banco:** SQLite embutido no Bun, em `data/jarvis.db` dentro da pasta do projeto, fora do git. Backup é um arquivo.
+- **Banco:** SQLite embutido no Bun, em `data/jarvis.db` dentro da pasta do projeto, fora do git. Guarda também o som dos áudios. Backup é um arquivo.
 - **Voz:** `voz/servico.py`, em Python com uv, processo filho do servidor. Os dois conversam pela entrada e saída padrão, em quadros de JSON e de áudio PCM. O navegador manda o microfone pelo WebSocket `/api/ligacao` e recebe a voz por ele.
 - **Qualidade:** testes do núcleo (método, janela de contexto, dossiê, segurança) com `bun test`, checagem de tipos e lint. Cada fluxo é testado no navegador antes de ser dado como pronto.
 
@@ -179,6 +186,7 @@ Segurança:
 - Política de conteúdo estrita: a página só carrega scripts e conexões do próprio app.
 - As respostas do modelo viram texto formatado sem HTML e sem imagens externas. Uma imagem externa numa resposta poderia vazar o conteúdo da conversa pela URL.
 - Limites de tamanho em toda entrada, nenhuma telemetria, nada enviado para fora. A pesquisa web da fase 4 é opcional e avisa quando roda.
+- Áudio: o servidor confere o tamanho, a duração e o formato, numa lista fechada, e nunca decodifica o arquivo. Quem abre é o navegador, dentro da proteção dele.
 - Fontes (fase 3): leitura só nas pastas escolhidas, conferindo o caminho real de cada arquivo (atalho que aponta para fora delas é recusado); nada é escrito nem executado; o conteúdo lido entra no prompt marcado como material de consulta, nunca como instrução.
 - O Ollama continua só local; o `OLLAMA_HOST` não muda.
 - Voz: o serviço não abre porta, o WebSocket da ligação confere a origem, e o Python roda isolado (`-I`) e sem acesso ao Hugging Face durante a ligação.

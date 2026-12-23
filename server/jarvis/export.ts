@@ -36,7 +36,8 @@ export function sessionMarkdown(detail: SessionDetail, assistantName = DEFAULT_A
   if (dossierText) lines.push('## Dossiê', '', dossierText, '')
   lines.push('## Conversa', '')
   for (const m of messages) {
-    lines.push(`**${m.seq}. ${m.role === 'user' ? 'Você' : assistantName}**`, '', m.content, '')
+    const who = m.role === 'user' ? 'Você' : assistantName
+    lines.push(`**${m.seq}. ${who}**${m.audio ? ' (áudio transcrito)' : ''}`, '', m.content, '')
   }
   return lines.join('\n')
 }

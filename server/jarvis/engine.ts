@@ -4,7 +4,7 @@ import type { EventBus } from '../events'
 import { errorMessage, HttpError } from '../http'
 import { isAbortError, type ChatMessage, type ModelDetails, type Ollama } from '../llm/ollama'
 import { EXTRACTION_SAMPLING, samplingFor, thinkParam } from '../llm/tiers'
-import { DOSSIER_SCHEMA, dossierToText, keepPersonFacts, mergeDossier, normalize, parseExtraction } from './dossier'
+import { DOSSIER_SCHEMA, dossierToText, isFromPerson, keepWhatPersonSaid, mergeDossier, normalize, parseExtraction } from './dossier'
 import {
   chatSystemPrompt,
   concludePrompt,
@@ -16,6 +16,7 @@ import {
   parseProfileProposals,
   PROFILE_SCHEMA,
   profilePrompt,
+  type ProjectContext,
 } from './prompts'
 import { canThink, isSlow, needsThought, paceReminder, resolveDepth, textNotice } from './ritmo'
 import { buildWindow, CHARS_PER_TOKEN, estimateTokens } from './window'
@@ -35,6 +36,8 @@ export interface ReplyInput {
   content?: string
   depth: DepthChoice
   action?: QuickAction | null
+  /** Mensagem enviada como áudio: o conteúdo é a transcrição dele. */
+  audioId?: string
   /** Resposta de uma ligação: curta, sem Markdown, e a fala da pessoa veio por voz. */
   voice?: boolean
 }
@@ -81,6 +84,7 @@ const BACKLOG_DELAY_MS = 5000
 /** Como uma conversa nova, ainda sem nada: serve para adiantar a leitura da primeira mensagem. */
 const BLANK_SESSION: SessionRow = {
   id: '',
+  projectId: null,
   kind: 'ideia',
   title: '',
   titleLocked: false,
@@ -119,7 +123,9 @@ const sameStart = (text: string) => normalize(text).slice(0, 400)
  */
 export class Engine {
   private generating = new Map<string, AbortController>()
-  private background = new Map<string, AbortController>()
+  /** Onde a pessoa está: a última conversa em que ela começou a escrever ou mandou algo; sem sessão, uma nova. */
+  private focus: { sessionId: string | null; projectId: string | null } | null = null
+  private background = new Map<string, { ctrl: AbortController; again: () => void }>()
   /** Sessões cujo dossiê está sendo atualizado agora (o perfil não conta). */
   private dossierBusy = new Set<string>()
   /**
@@ -154,13 +160,14 @@ export class Engine {
   setCall(sessionId: string, on: boolean) {
     if (on) {
       this.inCall.add(sessionId)
+      this.makeRoom(sessionId)
       return
     }
     this.inCall.delete(sessionId)
-    const force = this.deferred.get(sessionId)
-    if (force === undefined) return
-    this.deferred.delete(sessionId)
-    this.scheduleBackground(sessionId, { forceDossier: force })
+    if (this.inCall.size) return
+    const waiting = [...this.deferred]
+    this.deferred.clear()
+    for (const [id, forceDossier] of waiting) this.scheduleBackground(id, { forceDossier })
   }
 
   stop(sessionId: string) {
@@ -168,12 +175,12 @@ export class Engine {
   }
 
   cancelBackground(sessionId: string) {
-    this.background.get(sessionId)?.abort()
+    this.background.get(sessionId)?.ctrl.abort()
   }
 
   stopAll() {
     for (const ctrl of this.generating.values()) ctrl.abort()
-    for (const ctrl of this.background.values()) ctrl.abort()
+    for (const { ctrl } of this.background.values()) ctrl.abort()
     this.warming?.ctrl.abort()
     for (const timer of this.postponed.values()) clearTimeout(timer)
     this.postponed.clear()
@@ -193,6 +200,8 @@ export class Engine {
     }
     const ctrl = new AbortController()
     this.generating.set(sessionId, ctrl)
+    this.focus = { sessionId, projectId: null }
+    this.makeRoom(sessionId)
     this.d.events.emit({ type: 'generating', sessionId, on: true })
     return ctrl
   }
@@ -231,6 +240,10 @@ export class Engine {
           action: input.action ?? null,
           via: input.voice ? 'voz' : 'texto',
         })
+        if (input.audioId) {
+          repo.attachAudio(input.audioId, userMessage.id)
+          userMessage = repo.getMessage(userMessage.id)
+        }
       } else if (input.mode === 'regenerate') {
         const last = messages.at(-1)
         const target = last?.role === 'assistant' ? messages.at(-2) : last
@@ -377,6 +390,7 @@ export class Engine {
       phase: dossier.phase,
       profile: repo.listProfile().filter((p) => p.status === 'aprovado'),
       dossierText: session.kind === 'ideia' ? dossierToText(dossier) : '',
+      project: session.kind === 'ideia' ? this.projectContext(session) : null,
       today: formatDate(),
       voice,
     })
@@ -406,13 +420,30 @@ export class Engine {
     }
   }
 
+  private projectContext(session: SessionRow): ProjectContext | null {
+    const repo = this.d.repo()
+    const project = session.projectId ? repo.getProject(session.projectId) : null
+    if (!project) return null
+    const others = project.share ? repo.listProjectDossiers(project.id, session.id) : []
+    return {
+      name: project.name,
+      notes: project.notes,
+      // Só o que a pessoa disse ou escreveu vale fora da conversa: sugestão do modelo não vira decisão do projeto.
+      others: others.map(({ title, dossier, personSeqs }) => ({
+        title,
+        destination: dossier.destination && isFromPerson(dossier.destination, personSeqs) ? dossier.destination.text : null,
+        decisions: dossier.decisions.filter((d) => isFromPerson(d, personSeqs)).map((d) => d.text),
+      })),
+    }
+  }
+
   /**
    * Faz o Ollama ler a conversa antes da próxima fala. A leitura fica guardada, e a
    * resposta começa bem mais rápido, sobretudo sem placa de vídeo. Sem sessão, lê o
-   * começo de uma conversa nova.
+   * começo de uma conversa nova, no projeto em que ela vai nascer.
    */
-  async warmup(sessionId: string | null, voice = false): Promise<void> {
-    const session = sessionId ? this.d.repo().getSession(sessionId) : BLANK_SESSION
+  async warmup(sessionId: string | null, voice = false, projectId: string | null = null): Promise<void> {
+    const session = sessionId ? this.d.repo().getSession(sessionId) : { ...BLANK_SESSION, projectId }
     if (!session || session.status === 'concluida' || this.generating.size) return
     const setup = await this.modelSetup()
     const request = this.buildChat(session, setup, 'rapido', voice)
@@ -442,24 +473,47 @@ export class Engine {
   }
 
   /** A pessoa começou a digitar: a conversa é lida agora, e não depois do envio. */
-  readAhead(sessionId: string | null) {
+  readAhead(sessionId: string | null, projectId: string | null = null) {
+    this.focus = { sessionId, projectId }
     if (this.generating.size || this.inCall.size) return
     if (sessionId && this.background.has(sessionId)) {
       // Com placa de vídeo o dossiê termina logo, e a conversa é relida em seguida.
       if (!isSlow(this.d.repo().getSettings())) return
-      this.cancelBackground(sessionId)
-      this.settle(sessionId)
-      this.postponed.set(
-        sessionId,
-        setTimeout(() => {
-          this.postponed.delete(sessionId)
-          if (!this.generating.has(sessionId)) this.scheduleBackground(sessionId)
-        }, POSTPONED_MS),
-      )
+      this.postpone(sessionId)
     }
-    void this.warmup(sessionId).catch((error: unknown) => {
+    this.makeRoom(sessionId)
+    void this.warmup(sessionId, false, projectId).catch((error: unknown) => {
       if (!isAbortError(error)) this.d.log?.('falha ao adiantar a leitura', error)
     })
+  }
+
+  /** Relê a conversa em que a pessoa está, que pode não ser a que acabou de ter resposta. */
+  private async warmFocus() {
+    if (this.focus) await this.warmup(this.focus.sessionId, false, this.focus.projectId)
+  }
+
+  /** Num computador lento, o dossiê das outras conversas sai da frente desta: os dois usam o mesmo modelo. */
+  private makeRoom(sessionId: string | null) {
+    if (!this.background.size || !isSlow(this.d.repo().getSettings())) return
+    for (const id of this.background.keys()) if (id !== sessionId) this.postpone(id)
+  }
+
+  /** Para o segundo plano de uma conversa e o retoma do começo depois de uma pausa. */
+  private postpone(sessionId: string) {
+    const job = this.background.get(sessionId)
+    if (!job) return
+    job.ctrl.abort()
+    this.settle(sessionId)
+    this.postponed.set(
+      sessionId,
+      setTimeout(
+        () => {
+          this.postponed.delete(sessionId)
+          if (!this.generating.has(sessionId)) job.again()
+        },
+        Math.min(POSTPONED_MS, this.d.dossierDelayMs || POSTPONED_MS),
+      ),
+    )
   }
 
   private settle(sessionId: string) {
@@ -470,19 +524,19 @@ export class Engine {
   // Segundo plano: dossiê e perfil
 
   scheduleBackground(sessionId: string, opts: { forceDossier?: boolean } = {}) {
-    if (this.inCall.has(sessionId)) {
+    if (this.inCall.size) {
       this.deferred.set(sessionId, (this.deferred.get(sessionId) ?? false) || (opts.forceDossier ?? false))
       return
     }
     this.cancelBackground(sessionId)
     const ctrl = new AbortController()
-    this.background.set(sessionId, ctrl)
+    this.background.set(sessionId, { ctrl, again: () => this.scheduleBackground(sessionId, opts) })
     void this.runBackground(sessionId, ctrl.signal, opts.forceDossier ?? false)
       .finally(() => {
-        if (this.background.get(sessionId) === ctrl) this.background.delete(sessionId)
+        if (this.background.get(sessionId)?.ctrl === ctrl) this.background.delete(sessionId)
       })
       // O dossiê usou o mesmo modelo e apagou a leitura da conversa: refaz enquanto a pessoa lê.
-      .then(() => (ctrl.signal.aborted || this.inCall.size ? undefined : this.warmup(sessionId)))
+      .then(() => (ctrl.signal.aborted || this.inCall.size ? undefined : this.warmFocus()))
       .catch((error: unknown) => {
         if (!isAbortError(error)) this.d.log?.('falha ao adiantar a leitura', error)
       })
@@ -495,8 +549,8 @@ export class Engine {
     // Computador lento: o dossiê usa o mesmo modelo, e depois dele a conversa inteira precisa
     // ser relida. Então a conversa fica lida logo após a resposta, e o dossiê espera uma pausa.
     if (!forceDossier && this.d.dossierDelayMs && isSlow(repo.getSettings())) {
-      while (this.generating.has(sessionId) && !signal.aborted) await pause(50, signal)
-      await this.warmup(sessionId).catch(() => {})
+      while (this.generating.size && !signal.aborted) await pause(50, signal)
+      await this.warmFocus().catch(() => {})
       const backlog = repo.countUserMessagesAfter(sessionId, repo.getDossier(sessionId).throughSeq)
       await pause(backlog >= DOSSIER_BACKLOG ? Math.min(BACKLOG_DELAY_MS, this.d.dossierDelayMs) : this.d.dossierDelayMs, signal)
       if (signal.aborted) return
@@ -570,9 +624,8 @@ export class Engine {
     if (!extracted && !signal.aborted) extracted = parseExtraction((await this.d.ollama.chatText(request)).content, lastSeq)
     if (signal.aborted) return 'pronto'
     if (!extracted) return 'erro'
-    const personSeqs = new Set(messages.filter((m) => m.role === 'user').map((m) => m.seq))
     // Relê o dossiê: a pessoa pode ter editado algo enquanto o modelo trabalhava.
-    const merged = mergeDossier(repo.getDossier(sessionId).dossier, keepPersonFacts(extracted, personSeqs))
+    const merged = mergeDossier(repo.getDossier(sessionId).dossier, keepWhatPersonSaid(extracted, messages))
     repo.saveDossier(sessionId, merged, lastSeq)
     const session = repo.getSession(sessionId)
     if (session) {
@@ -644,13 +697,13 @@ export class Engine {
   private scheduleProfile(sessionId: string) {
     this.cancelBackground(sessionId)
     const ctrl = new AbortController()
-    this.background.set(sessionId, ctrl)
+    this.background.set(sessionId, { ctrl, again: () => this.scheduleProfile(sessionId) })
     void this.extractProfile(sessionId, ctrl.signal)
       .catch((error) => {
         if (!ctrl.signal.aborted && !isAbortError(error)) this.d.log?.('falha ao ler o perfil', error)
       })
       .finally(() => {
-        if (this.background.get(sessionId) === ctrl) this.background.delete(sessionId)
+        if (this.background.get(sessionId)?.ctrl === ctrl) this.background.delete(sessionId)
       })
   }
 

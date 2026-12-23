@@ -3,8 +3,9 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { Menu } from 'lucide-vue-next'
 import { PHASE_LABELS, type DepthChoice } from '@shared/types'
+import type { Clip } from '@/audio'
 import ChatComposer from '@/components/ChatComposer.vue'
-import { assistantName, canChat, createSession, sendMessage, store } from '@/store'
+import { assistantName, canChat, createSession, sendClip, sendMessage, store } from '@/store'
 import { toastError, ui, when } from '@/ui'
 
 const router = useRouter()
@@ -19,6 +20,17 @@ async function start(payload: { content: string; depth: DepthChoice }) {
     void sendMessage(detail.session.id, payload)
   } catch (error) {
     store.drafts.nova = payload.content
+    toastError(error)
+  }
+}
+
+async function startWithAudio(clip: Clip, depth: DepthChoice) {
+  try {
+    const detail = await createSession('ideia')
+    void router.push(`/s/${detail.session.id}`)
+    void sendClip(detail.session.id, clip, depth)
+  } catch (error) {
+    store.clips.nova = clip
     toastError(error)
   }
 }
@@ -54,6 +66,7 @@ async function startIntro() {
           :placeholder="ready ? 'Uma ideia, um problema, um nicho que você quer entender' : `${assistantName} ainda não pode conversar`"
           autofocus
           @submit="start"
+          @audio="startWithAudio"
         />
 
         <div class="mt-10 flex flex-col gap-3">

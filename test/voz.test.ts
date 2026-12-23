@@ -111,7 +111,7 @@ describe('ritmo da conversa', () => {
   })
 
   test('o lembrete depende só do que fica salvo na mensagem', () => {
-    const base = { action: null, depth: 'rapido' as const }
+    const base = { action: null, depth: 'rapido' as const, audio: null }
     expect(paceReminder({ ...base, content: 'Oi, tudo bem?', via: 'voz' })).toContain('três frases')
     expect(paceReminder({ ...base, content: 'O que você acha dessa ideia toda?', via: 'voz' })).toContain('oito frases')
     expect(paceReminder({ ...base, content: 'Tenho dez mil reais.', via: 'texto' })).toContain('até quatro frases')
@@ -444,6 +444,34 @@ describe('ligação', () => {
     const asked = reply?.body?.messages as { content: string }[]
     expect(asked.slice(0, read.length)).toEqual(read)
     expect(asked).toHaveLength(read.length + 1)
+  })
+
+  test('num computador lento, o dossiê de uma conversa não disputa com a resposta de outra', async () => {
+    repo.updateSettings({ speed: speedReport(FAKE_MODEL, 13) })
+    const patient = new Engine({ repo: () => repo, ollama: new Ollama(fake.url), events: new EventBus(), keepAlive: '1m', dossierDelayMs: 200 })
+    const say = async (id: string, content: string) => {
+      const ctx = await patient.prepareReply(id, { mode: 'new', content, depth: 'auto' })
+      for await (const _event of patient.streamReply(ctx)) {
+        // até o fim
+      }
+    }
+    const extracted = () => fake.calls.some((c) => c.body?.format && JSON.stringify(c.body).includes('sapataria'))
+    const [first, second] = [repo.createSession('ideia').id, repo.createSession('ideia').id]
+    await say(first, 'Quero abrir uma sapataria.')
+    expect(patient.isBackgroundBusy(first)).toBe(true)
+    // Esta resposta demora bem mais que a pausa do dossiê.
+    await say(second, 'Fale devagar sobre a papelaria.')
+    expect(extracted()).toBe(false)
+    await waitFor(() => extracted() && !patient.isBackgroundBusy(first))
+
+    // Durante uma ligação, o dossiê de qualquer conversa espera.
+    patient.setCall(second, true)
+    patient.scheduleBackground(first, { forceDossier: true })
+    expect(patient.isBackgroundBusy(first)).toBe(false)
+    patient.setCall(second, false)
+    expect(patient.isBackgroundBusy(first)).toBe(true)
+    patient.stopAll()
+    repo.updateSettings({ speed: null })
   })
 
   test('num computador lento, a conversa fica lida e o dossiê espera uma pausa', async () => {

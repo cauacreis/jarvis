@@ -10,6 +10,7 @@ import {
   type Dossier,
   type DossierEdit,
   type DossierItem,
+  type Message,
   type PathItem,
   type PathStatus,
   type Phase,
@@ -225,9 +226,41 @@ export function parseExtraction(raw: string, maxSeq: number): Extracted | null {
   }
 }
 
-/** Fato é o que a pessoa afirmou: um fato que cita uma fala do JARVIS é descartado. */
-export function keepPersonFacts(extracted: Extracted, personSeqs: Set<number>): Extracted {
-  return { ...extracted, facts: extracted.facts.filter((f) => f.source !== null && personSeqs.has(f.source)) }
+const FUNCTION_WORDS = new Set(
+  'para por com sem que uma uns umas dos das nos nas pelo pela mais mas como isso esse essa este esta seu sua meu minha ele ela ser ter tem ate nao sim sobre entre quando onde muito pessoa quer deseja'.split(' '),
+)
+/** O começo das palavras que dizem algo: "começar" e "começando" contam como a mesma. */
+function stems(text: string): Set<string> {
+  const words = normalize(text).split(' ')
+  return new Set(words.filter((w) => (w.length > 2 && !FUNCTION_WORDS.has(w)) || /\d/.test(w)).map((w) => w.slice(0, 5)))
+}
+
+/** Em 14 conversas de teste com um modelo pequeno, o inventado ficou em até 0,15 e o dito pela pessoa, em 0,31 ou mais. */
+const MIN_SHARED_WORDS = 0.2
+
+/**
+ * Tira da leitura o que a pessoa não disse. Fato precisa vir de uma fala dela. Destino precisa
+ * também usar palavras dela, ou da fala do assistente que ela respondeu: um modelo pequeno
+ * inventa o cenário final e diz que veio da fala 1.
+ */
+export function keepWhatPersonSaid(extracted: Extracted, messages: Pick<Message, 'seq' | 'role' | 'content'>[]): Extracted {
+  const said = messages.filter((m) => m.role === 'user')
+  const personSeqs = new Set(said.map((m) => m.seq))
+  const facts = extracted.facts.filter((f) => f.source !== null && personSeqs.has(f.source))
+  let { destination } = extracted
+  if (destination) {
+    const { source } = destination
+    const answered = source !== null && personSeqs.has(source) ? messages.findLast((m) => m.seq < source && m.role === 'assistant') : null
+    const known = stems([...said, ...(answered ? [answered] : [])].map((m) => m.content).join(' '))
+    const words = [...stems(destination.text)]
+    if (words.length && words.filter((w) => known.has(w)).length / words.length < MIN_SHARED_WORDS) destination = null
+  }
+  return { ...extracted, facts, destination }
+}
+
+/** O que a própria pessoa disse, escreveu ou fixou; o resto veio do próprio assistente. */
+export function isFromPerson(item: DossierItem, personSeqs: Set<number>): boolean {
+  return item.edited || item.pinned || (item.source !== null && personSeqs.has(item.source))
 }
 
 /**

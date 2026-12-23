@@ -2,7 +2,7 @@
 
 Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pergunta até entender, pede o cenário final que você quer alcançar, mostra o terreno, abre caminhos, ataca os pontos fracos e conversa até vocês fecharem uma decisão. Aprende o seu jeito de pensar, e nada sai da sua máquina.
 
-**Estado (21/12/2026):** fase 1 construída e testada no notebook com modelos pequenos. Falta validar com o modelo grande na máquina nova ([docs/contexto.md](docs/contexto.md), seção 5).
+**Estado (23/12/2026):** fase 1 e voz construídas e testadas no notebook com modelos pequenos. Falta validar com o modelo grande na máquina nova ([docs/contexto.md](docs/contexto.md), seção 5).
 
 ## O que ele faz
 
@@ -13,7 +13,9 @@ Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pe
 - Ao encerrar, escreve o documento de consenso: decisão, destino, caminhos descartados, riscos, próximas ações e perguntas em aberto. O documento sai em Markdown ou PDF.
 - Monta o seu perfil com uma conversa de apresentação e com observações sobre o seu jeito de pensar. Cada observação só vale depois que você aprova.
 - Guarda suas avaliações e correções das respostas para o ajuste fino da fase 5.
-- Busca em todas as conversas (Ctrl K), sem ligar para acentos.
+- Agrupa conversas em projetos. Cada projeto tem um texto seu, como "somos eu e a minha irmã, nada de empréstimo", que vale para todas as conversas dele, e cada conversa conhece o destino e as decisões das outras. Se elas não tiverem relação, dá para desligar essa troca no projeto.
+- Recebe áudios na conversa: grave na caixa de mensagem, ou anexe ou arraste um arquivo de até 15 minutos (MP3, M4A, WAV ou o OGG do WhatsApp). Ele transcreve, responde e guarda o som com o texto. Você ouve de novo e corrige o que ele entendeu errado.
+- Busca em todas as conversas e projetos (Ctrl K), sem ligar para acentos.
 - Exporta e importa conversas entre computadores, e faz cópia de segurança e restauração.
 - Conversa por voz: o botão Ligar abre uma ligação na sessão, com reconhecimento e voz rodando neste computador e oito vozes para escolher. Tudo o que foi dito fica salvo na conversa.
 - Lê as peças do computador e mede a velocidade de cada modelo instalado para recomendar o melhor que roda bem nele.
@@ -52,12 +54,12 @@ As opções `-SemVoz`, `-SemAtalho` e `-ManterOllama` pulam a voz, a pergunta do
 
 ## Seus dados
 
-Tudo fica em `data/`, fora do git: um banco SQLite com conversas, dossiês, documentos e perfil.
+Tudo fica em `data/`, fora do git: um banco SQLite com conversas, projetos, áudios, dossiês, documentos e perfil.
 
 Para levar conversas de um computador para outro, em Ajustes:
 
-- **Exportar conversas** baixa um arquivo `.json` com todas as conversas, os dossiês e os documentos de consenso. Para uma conversa só, use "Exportar conversa" no menu dela.
-- **Importar conversas** junta as conversas do arquivo às que já estão ali. Nada é apagado: conversa repetida fica de fora, e uma que mudou nos dois lados entra como cópia, com "(importada)" no título.
+- **Exportar conversas** baixa um arquivo `.json` com todas as conversas, os projetos, os dossiês e os documentos de consenso. Os áudios vão só como texto. Para uma conversa só, use "Exportar conversa" no menu dela.
+- **Importar conversas** junta as conversas do arquivo às que já estão ali. Nada é apagado: conversa repetida fica de fora, e uma que mudou nos dois lados entra como cópia, com "(importada)" no título. Se já houver um projeto com o mesmo nome, a conversa entra nele.
 
 O perfil e os ajustes não vão nesse arquivo. Para levar tudo, use "Cópia de segurança", que baixa tudo num arquivo só, e "Restaurar", que troca tudo pelo conteúdo dele. Antes de restaurar, o JARVIS guarda a versão atual.
 
@@ -65,10 +67,10 @@ O perfil e os ajustes não vão nesse arquivo. Para levar tudo, use "Cópia de s
 
 - O servidor só aceita conexões desta máquina (127.0.0.1) e só conversa com o Ollama local.
 - Não há telemetria, CDN nem fonte de fora: a aba de rede do navegador só mostra 127.0.0.1.
-- Toda rota que muda dados confere Host e Origin e exige JSON. Isso impede que um site malicioso aberto no mesmo navegador mexa nos seus dados.
+- Toda rota que muda dados confere Host e Origin e só aceita JSON ou, no envio de áudio e na restauração, dados binários: formatos que um formulário de outro site não consegue mandar. Isso impede que um site malicioso aberto no mesmo navegador mexa nos seus dados.
 - As respostas do modelo viram Markdown sem HTML e sem imagens externas, só com links http, https e mailto.
 - A janela do JARVIS é do Edge. O corretor e as sugestões de escrita dele ficam desligados na tela do JARVIS porque, conforme a configuração, o Edge manda o texto digitado para a Microsoft. Por isso os erros de digitação não aparecem sublinhados.
-- A voz roda neste computador: o reconhecimento de voz do navegador não é usado, porque ele manda o áudio para o Google ou a Microsoft. Depois da instalação, a ligação não usa a internet.
+- A voz roda neste computador: o reconhecimento de voz do navegador não é usado, porque ele manda o áudio para o Google ou a Microsoft. Os áudios enviados na conversa são transcritos e guardados aqui. Depois da instalação, nada disso usa a internet.
 
 ## Créditos da voz
 

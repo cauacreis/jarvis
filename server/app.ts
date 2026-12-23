@@ -12,10 +12,12 @@ import {
   QUICK_ACTION_LABELS,
   QUICK_ACTIONS,
   VOICES,
+  type AudioEvent,
   type DossierEdit,
   type HardwareInfo,
   type InstalledModel,
   type ProfileData,
+  type Project,
   type PullEvent,
   type SessionDetail,
   type SessionStatus,
@@ -48,7 +50,7 @@ import {
   Router,
   text,
 } from './http'
-import { applyEdit, DossierEditError } from './jarvis/dossier'
+import { applyEdit, DossierEditError, isDossierEmpty } from './jarvis/dossier'
 import { Engine } from './jarvis/engine'
 import { attachment, datasetJsonl, sessionMarkdown, slugify } from './jarvis/export'
 import { apresentacaoAbertura, chatSystemPrompt, formatDate } from './jarvis/prompts'
@@ -57,10 +59,11 @@ import { isAbortError, Ollama, OllamaError } from './llm/ollama'
 import { measureModel, recommend } from './llm/speed'
 import { EXTRACTION_SAMPLING, pickTier, qualityRank, samplingFor, thinkParam, tierModels } from './llm/tiers'
 import { checkRequest, createGuard, withSecurityHeaders } from './security'
+import { AUDIO_UPLOAD_LIMIT, parseAudioUpload } from './voz/audio'
 import { cleanPartial, findUv, installVoice } from './voz/instalar'
 import { speakable } from './voz/fala'
 import { Call } from './voz/ligacao'
-import { missingParts, VoiceService, voicePaths } from './voz/servico'
+import { VoiceService, voicePaths } from './voz/servico'
 
 export interface CallSocketData {
   sessionId: string
@@ -122,7 +125,10 @@ type Log = (message: string, error?: unknown) => void
 
 const GB = 1024 ** 3
 const gb = (bytes: number) => Math.round((bytes / GB) * 10) / 10
-const RESTORE_LIMIT = 200 * 1024 * 1024
+/** Os áudios das conversas moram no banco, então a cópia de segurança pode crescer bastante. */
+export const RESTORE_LIMIT = 2 * GB
+/** Um áudio transcrito que não virou mensagem em um dia não vai virar mais. */
+const STALE_AUDIO_MS = 24 * 60 * 60_000
 
 const defaultLog: Log = (message, error) => console.error(`[jarvis] ${message}`, error ?? '')
 
@@ -149,7 +155,7 @@ function parseEdit(body: Record<string, unknown>): DossierEdit {
   }
 }
 
-export function createApp(config: Config, log: Log = defaultLog): App {
+export function createApp(config: Config, log: Log = defaultLog, deps: { voice?: VoiceService } = {}): App {
   mkdirSync(config.dataDir, { recursive: true })
   const dbFile = join(config.dataDir, 'jarvis.db')
   const backupsDir = join(config.dataDir, 'backups')
@@ -158,7 +164,7 @@ export function createApp(config: Config, log: Log = defaultLog): App {
   const ollama = new Ollama(config.ollamaUrl)
   const events = new EventBus()
   const engine = new Engine({ repo: () => repo, ollama, events, keepAlive: config.keepAlive, dossierDelayMs: config.dossierDelayMs, log })
-  const guard = createGuard(config.port, config.devOrigins, ['/api/restore'])
+  const guard = createGuard(config.port, config.devOrigins, ['/api/restore', '/api/audios'])
   const router = new Router()
 
   // As peças não mudam com o app aberto; a memória livre muda, e é relida a cada 10 min
@@ -175,16 +181,17 @@ export function createApp(config: Config, log: Log = defaultLog): App {
 
   // Voz
   const voicePathsAll = voicePaths(config.voiceDir)
-  const voice = new VoiceService(voicePathsAll, log)
+  const voice = deps.voice ?? new VoiceService(voicePathsAll, log)
   let installingVoice: AbortController | null = null
   let activeCall: { call: Call; ws: ServerWebSocket<CallSocketData> } | null = null
   cleanPartial(voicePathsAll)
+  repo.deleteStaleAudios(new Date(Date.now() - STALE_AUDIO_MS))
 
   function voiceStatus(): VoiceStatus {
     const info = voice.info()
     return {
       state: info.state,
-      missing: missingParts(voicePathsAll),
+      missing: voice.missing(),
       error: info.error,
       canInstall: findUv() !== null,
       installing: installingVoice !== null,
@@ -195,6 +202,25 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     const session = repo.getSession(id)
     if (!session) throw new HttpError(404, 'Sessão não encontrada.')
     return session
+  }
+
+  /** Conversa que nasceu e não guardou nada, como a de um áudio sem fala. */
+  function isBlank(id: string): boolean {
+    const session = repo.getSession(id)
+    if (!session || session.kind !== 'ideia' || session.titleLocked || session.messageCount > 0) return false
+    return isDossierEmpty(repo.getDossier(id).dossier) && !engine.isGenerating(id) && activeCall?.call.sessionId !== id
+  }
+
+  function requireProject(id: string): Project {
+    const project = repo.getProject(id)
+    if (!project) throw new HttpError(404, 'Projeto não encontrado.')
+    return project
+  }
+
+  /** O projeto que veio no pedido: o id de um que existe, ou nenhum. */
+  function projectIdFrom(value: unknown): string | null {
+    if (value === null || value === undefined) return null
+    return requireProject(text(value, 'projectId', 64)).id
   }
 
   function sessionDetail(id: string): SessionDetail {
@@ -235,7 +261,7 @@ export function createApp(config: Config, log: Log = defaultLog): App {
       modelInstalled,
       thinking,
       pendingProfile: repo.countProfile('proposto'),
-      voiceInstalled: missingParts(voicePathsAll).length === 0,
+      voiceInstalled: voice.missing().length === 0,
     }
     return json(status)
   })
@@ -420,10 +446,12 @@ export function createApp(config: Config, log: Log = defaultLog): App {
   let sampleCount = 0
   // A pessoa vai ligar: a voz começa a carregar antes do clique.
   router.post('/api/voz/preparar', async (req) => {
-    await readJson(req)
-    if (!activeCall && !installingVoice && !missingParts(voicePathsAll).length) {
+    const body = await readJson(req)
+    if (!activeCall && !installingVoice && !voice.missing().length) {
       voice.acquire()
-      void voice.start().catch((error: unknown) => log('falha ao preparar a voz', error)).finally(() => voice.release())
+      voice.wake()
+      // Para um áudio na conversa, basta o reconhecimento.
+      void voice.start({ speak: body.falar !== false }).catch((error: unknown) => log('falha ao preparar a voz', error)).finally(() => voice.release())
     }
     return json({ ok: true })
   })
@@ -435,7 +463,7 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     const speed = body.velocidade !== undefined ? Number(body.velocidade) : settings.voice.speed
     if (!Number.isFinite(speed) || speed < 0.8 || speed > 1.3) throw new HttpError(400, 'Velocidade da fala inválida.')
     if (activeCall) throw new HttpError(409, 'Durante a ligação, a amostra fica para depois.')
-    if (missingParts(voicePathsAll).length) throw new HttpError(409, 'A voz ainda não está instalada.')
+    if (voice.missing().length) throw new HttpError(409, 'A voz ainda não está instalada.')
     voice.acquire()
     try {
       await voice.start()
@@ -519,7 +547,9 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     const body = await readJson(req)
     const kind = oneOf(body.kind ?? 'ideia', ['ideia', 'apresentacao'] as const, 'kind')
     const session =
-      kind === 'apresentacao' ? repo.createSession('apresentacao', 'Apresentação', true) : repo.createSession('ideia')
+      kind === 'apresentacao'
+        ? repo.createSession('apresentacao', 'Apresentação', true)
+        : repo.createSession('ideia', '', false, projectIdFrom(body.projectId))
     if (kind === 'apresentacao') {
       repo.insertMessage({
         sessionId: session.id,
@@ -535,8 +565,13 @@ export function createApp(config: Config, log: Log = defaultLog): App {
 
   router.patch('/api/sessions/:id', async (req, params) => {
     const id = params.id as string
-    requireSession(id)
+    const session = requireSession(id)
     const body = await readJson(req)
+    if (body.projectId !== undefined) {
+      const projectId = projectIdFrom(body.projectId)
+      if (projectId && session.kind !== 'ideia') throw new HttpError(400, 'A apresentação fica fora dos projetos.')
+      repo.setSessionProject(id, projectId)
+    }
     const patch: { title?: string; titleLocked?: boolean; status?: SessionStatus } = {}
     if (body.title !== undefined) {
       patch.title = text(body.title, 'title', LIMITS.title)
@@ -548,11 +583,47 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     return json(publicSession(updated))
   })
 
-  router.delete('/api/sessions/:id', (_req, params) => {
+  router.delete('/api/sessions/:id', (_req, params, url) => {
     const id = params.id as string
+    // Ao sair da conversa, a tela pede para apagar só se ela ficou vazia.
+    if (url.searchParams.has('vazia') && !isBlank(id)) return json({ ok: false })
     engine.stop(id)
     engine.cancelBackground(id)
     if (!repo.deleteSession(id)) throw new HttpError(404, 'Sessão não encontrada.')
+    events.emit({ type: 'sessions' })
+    return json({ ok: true })
+  })
+
+  // Projetos
+
+  router.get('/api/projects', () => json(repo.listProjects()))
+
+  router.post('/api/projects', async (req) => {
+    const body = await readJson(req)
+    const project = repo.createProject({
+      name: text(body.name, 'name', LIMITS.projectName),
+      notes: optionalText(body.notes, 'notes', LIMITS.projectNotes),
+      share: body.share === undefined ? true : boolean(body.share, 'share'),
+    })
+    events.emit({ type: 'projects' })
+    return json(project, 201)
+  })
+
+  router.patch('/api/projects/:id', async (req, params) => {
+    const { id } = requireProject(params.id as string)
+    const body = await readJson(req)
+    const updated = repo.updateProject(id, {
+      name: body.name === undefined ? undefined : text(body.name, 'name', LIMITS.projectName),
+      notes: body.notes === undefined ? undefined : optionalText(body.notes, 'notes', LIMITS.projectNotes),
+      share: body.share === undefined ? undefined : boolean(body.share, 'share'),
+    })
+    events.emit({ type: 'projects' })
+    return json(updated)
+  })
+
+  router.delete('/api/projects/:id', (_req, params) => {
+    if (!repo.deleteProject(params.id as string)) throw new HttpError(404, 'Projeto não encontrado.')
+    events.emit({ type: 'projects' })
     events.emit({ type: 'sessions' })
     return json({ ok: true })
   })
@@ -562,16 +633,61 @@ export function createApp(config: Config, log: Log = defaultLog): App {
   router.post('/api/sessions/:id/messages', async (req, params) => {
     const body = await readJson(req, LIMITS.message * 4)
     const depth = oneOf(body.depth ?? 'auto', DEPTH_CHOICES, 'depth')
+    if (body.audio !== undefined) {
+      const audioId = text(body.audio, 'audio', 64)
+      const transcript = repo.pendingTranscript(audioId)
+      if (!transcript) throw new HttpError(404, 'Esse áudio não está mais guardado. Envie de novo.')
+      const ctx = await engine.prepareReply(params.id as string, { mode: 'new', content: transcript, depth, audioId })
+      return ndjson(engine.streamReply(ctx))
+    }
     const action = body.action == null ? null : oneOf(body.action, QUICK_ACTIONS, 'action')
     const content = action ? QUICK_ACTION_LABELS[action] : text(body.content, 'content', LIMITS.message)
     const ctx = await engine.prepareReply(params.id as string, { mode: 'new', content, depth, action })
     return ndjson(engine.streamReply(ctx))
   })
 
+  // O áudio é transcrito e guardado aqui; só vira mensagem depois, com o id devolvido.
+  router.post('/api/audios', async (req) => {
+    if (Number(req.headers.get('content-length') ?? '0') > AUDIO_UPLOAD_LIMIT) throw new HttpError(413, 'O arquivo de áudio é grande demais.')
+    const upload = parseAudioUpload(new Uint8Array(await req.arrayBuffer()))
+    if (activeCall) throw new HttpError(409, 'Durante a ligação, o áudio fica para depois.')
+    if (voice.missing().length) throw new HttpError(409, 'A voz ainda não está instalada.')
+    repo.deleteStaleAudios(new Date(Date.now() - STALE_AUDIO_MS))
+    const ctrl = new AbortController()
+    async function* run(): AsyncGenerator<AudioEvent> {
+      voice.acquire()
+      try {
+        for await (const step of voice.transcribe(upload.pcm, ctrl.signal)) {
+          if (step.text === null) {
+            yield { type: 'progress', percent: Math.min(99, Math.round(step.done * 100)) }
+            continue
+          }
+          const transcript = step.text.trim().slice(0, LIMITS.message)
+          if (!transcript) throw new HttpError(422, 'Não ouvi nenhuma fala nesse áudio.')
+          const { mime, durationMs, peaks, file } = upload
+          yield { type: 'done', audio: { id: repo.insertAudio({ mime, durationMs, peaks, transcript, data: file }), text: transcript } }
+        }
+      } catch (error) {
+        if (ctrl.signal.aborted) return
+        if (!(error instanceof HttpError)) log('falha ao transcrever o áudio', error)
+        yield { type: 'error', message: error instanceof HttpError ? error.message : 'Não consegui transcrever esse áudio. Tente de novo.' }
+      } finally {
+        voice.release()
+      }
+    }
+    return ndjson(run(), () => ctrl.abort())
+  })
+
+  router.get('/api/messages/:id/audio', (_req, params) => {
+    const audio = repo.getAudio(params.id as string)
+    if (!audio) throw new HttpError(404, 'Áudio não encontrado.')
+    return new Response(new Uint8Array(audio.data), { headers: { 'content-type': audio.mime, 'cache-control': 'no-store' } })
+  })
+
   // A pessoa começou a digitar: o modelo já lê a conversa. Não espera nem falha à vista.
   router.post('/api/aquecer', async (req) => {
     const body = await readJson(req)
-    engine.readAhead(typeof body.sessao === 'string' ? body.sessao : null)
+    engine.readAhead(typeof body.sessao === 'string' ? body.sessao : null, typeof body.projeto === 'string' ? body.projeto : null)
     return json({ ok: true })
   })
 
@@ -766,7 +882,10 @@ export function createApp(config: Config, log: Log = defaultLog): App {
       throw error
     }
     const result = importConversations(repo, parseConversationsFile(body))
-    if (result.imported || result.copies) events.emit({ type: 'sessions' })
+    if (result.imported || result.copies) {
+      events.emit({ type: 'projects' })
+      events.emit({ type: 'sessions' })
+    }
     return json(result)
   })
 
@@ -832,7 +951,7 @@ export function createApp(config: Config, log: Log = defaultLog): App {
     const session = repo.getSession(sessionId)
     if (!session) return fail(404, 'Sessão não encontrada.')
     if (session.status === 'concluida') return fail(409, 'Esta sessão foi encerrada. Reabra para continuar.')
-    if (missingParts(voicePathsAll).length) return fail(409, 'A voz ainda não está instalada.')
+    if (voice.missing().length) return fail(409, 'A voz ainda não está instalada.')
     if (!server) return fail(400, 'Ligação indisponível.')
     return server.upgrade(req, { data: { sessionId, call: null } }) ? undefined : fail(400, 'Não consegui abrir a ligação.')
   }

@@ -5,12 +5,14 @@ import {
   DossierEditError,
   dossierToText,
   emptyDossier,
-  keepPersonFacts,
+  keepWhatPersonSaid,
   mergeDossier,
   normalize,
   normalizeDossierShape,
   parseExtraction,
 } from '../server/jarvis/dossier'
+
+const said = (seq: number, role: 'user' | 'assistant', content: string) => ({ seq, role, content })
 
 function extraction(fields: Record<string, unknown> = {}) {
   return JSON.stringify({
@@ -161,8 +163,24 @@ describe('applyEdit', () => {
 })
 
 test('fato só vale se vier de uma fala da pessoa', () => {
-  const result = keepPersonFacts(parsed({ fatos: [{ texto: 'Da pessoa', fala: 1 }, { texto: 'Do JARVIS', fala: 2 }, { texto: 'Sem fala', fala: 50 }] }), new Set([1, 3]))
+  const result = keepWhatPersonSaid(
+    parsed({ fatos: [{ texto: 'Da pessoa', fala: 1 }, { texto: 'Do JARVIS', fala: 2 }, { texto: 'Sem fala', fala: 50 }] }),
+    [said(1, 'user', 'Oi'), said(2, 'assistant', 'Olá'), said(3, 'user', 'Tudo bem')],
+  )
   expect(result.facts.map((f) => f.text)).toEqual(['Da pessoa'])
+})
+
+test('destino inventado não entra; dito ou aceito pela pessoa, entra', () => {
+  const kept = (texto: string, fala: number, messages: ReturnType<typeof said>[]) =>
+    keepWhatPersonSaid(parsed({ destino: { texto, fala } }), messages).destination?.text ?? null
+  const opening = [said(1, 'user', 'Quem participa disso e onde a gente vai começar?')]
+  expect(kept('Testar a plataforma com 10 restaurantes e chegar a 20 em 12 meses', 1, opening)).toBeNull()
+  // Com outras palavras e com o número por extenso, continua sendo o que ela disse.
+  expect(kept('Faturar R$ 10 mil por mês com o negócio', 1, [said(1, 'user', 'quero ganhar dez mil por mês com isso')])).not.toBeNull()
+  // Ela aceitou o que o assistente resumiu.
+  const accepted = [...opening, said(2, 'assistant', 'O destino é vinte encomendas por semana, sem sair da garagem?'), said(3, 'user', 'Isso mesmo.')]
+  expect(kept('Vinte encomendas por semana na garagem', 3, accepted)).not.toBeNull()
+  expect(kept('Vinte encomendas por semana na garagem', 1, accepted)).toBeNull()
 })
 
 test('dossiê guardado com defeito é lido sem quebrar', () => {

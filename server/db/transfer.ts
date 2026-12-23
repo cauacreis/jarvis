@@ -17,7 +17,7 @@ import {
 } from '../../shared/types'
 import { HttpError } from '../http'
 import { normalizeDossierShape } from '../jarvis/dossier'
-import { newId, type Repo, type SessionRow } from './repo'
+import { foldForSearch, newId, type Repo, type SessionRow } from './repo'
 
 export const IMPORT_LIMIT_BYTES = 100 * 1024 * 1024
 export const NOT_AN_EXPORT = 'Este arquivo não é uma exportação de conversas do JARVIS.'
@@ -37,8 +37,10 @@ const COPY_SUFFIX = ' (importada)'
 
 function exportSession(repo: Repo, s: SessionRow): ExportedSession {
   const { dossier, throughSeq } = repo.getDossier(s.id)
+  const project = s.projectId ? repo.getProject(s.projectId) : null
   return {
     id: s.id,
+    project: project && { id: project.id, name: project.name, notes: project.notes, share: project.share },
     kind: s.kind,
     title: s.title,
     titleLocked: s.titleLocked,
@@ -138,6 +140,20 @@ function parseMessage(raw: unknown, where: string): ExportedMessage {
   }
 }
 
+/** Arquivos de antes dos projetos não têm esse campo: a conversa entra solta. */
+function parseProject(raw: unknown, where: string): ExportedSession['project'] {
+  if (raw === undefined || raw === null) return null
+  if (!isObject(raw)) throw defect(where)
+  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+  if (!name || name.length > LIMITS.projectName) throw defect(`${where}, campo name`)
+  return {
+    id: typeof raw.id === 'string' && UUID.test(raw.id) ? raw.id.toLowerCase() : newId(),
+    name,
+    notes: optionalText(raw.notes, LIMITS.projectNotes, `${where}, campo notes`) ?? '',
+    share: raw.share !== false,
+  }
+}
+
 function parseSession(raw: unknown, n: number): ExportedSession {
   const where = `conversa ${n}`
   if (!isObject(raw)) throw defect(where)
@@ -175,6 +191,7 @@ function parseSession(raw: unknown, n: number): ExportedSession {
   return {
     // Um id fora do formato ganha outro: ele aparece no endereço da conversa.
     id: typeof raw.id === 'string' && UUID.test(raw.id) ? raw.id.toLowerCase() : newId(),
+    project: kind === 'ideia' ? parseProject(raw.project, field('project')) : null,
     kind,
     title: typeof raw.title === 'string' ? raw.title.trim().slice(0, LIMITS.title) : '',
     titleLocked: raw.titleLocked === true,
@@ -210,6 +227,14 @@ function fingerprint(messages: Pick<ExportedMessage, 'seq' | 'role' | 'content'>
   return hash.digest('hex')
 }
 
+/** O mesmo projeto daqui, pelo id ou pelo nome; se não houver, ele é criado. O daqui não muda. */
+function projectFor(repo: Repo, project: ExportedSession['project']): string | null {
+  if (!project) return null
+  const name = foldForSearch(project.name)
+  const known = repo.getProject(project.id) ?? repo.listProjects().find((p) => foldForSearch(p.name) === name)
+  return (known ?? repo.createProject(project, project.id)).id
+}
+
 function copyTitle(title: string): string {
   return `${(title || 'Conversa').slice(0, LIMITS.title - COPY_SUFFIX.length)}${COPY_SUFFIX}`
 }
@@ -231,10 +256,10 @@ export function importConversations(repo: Repo, sessions: ExportedSession[]): Im
       if (twin) {
         result.skipped++
       } else if (repo.getSession(s.id)) {
-        repo.insertExportedSession(s, newId(), copyTitle(s.title))
+        repo.insertExportedSession(s, newId(), copyTitle(s.title), projectFor(repo, s.project))
         result.copies++
       } else {
-        repo.insertExportedSession(s, s.id, s.title)
+        repo.insertExportedSession(s, s.id, s.title, projectFor(repo, s.project))
         result.imported++
       }
     }

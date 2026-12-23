@@ -4,6 +4,8 @@ import { useRoute } from 'vue-router'
 import AppSidebar from './components/AppSidebar.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import ProjectForm from './components/ProjectForm.vue'
+import ProjectPicker from './components/ProjectPicker.vue'
 import StatusBanner from './components/StatusBanner.vue'
 import ToastStack from './components/ToastStack.vue'
 import { assistantName } from './store'
@@ -28,8 +30,20 @@ function onKeydown(event: KeyboardEvent) {
     ui.paletteOpen = !ui.paletteOpen
   }
 }
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+// Arquivo solto fora da caixa de mensagem: sem isto, a janela sairia do app para abri-lo.
+function ignoreFile(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+}
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('dragover', ignoreFile)
+  window.addEventListener('drop', ignoreFile)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('dragover', ignoreFile)
+  window.removeEventListener('drop', ignoreFile)
+})
 </script>
 
 <template>
@@ -50,6 +64,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       </RouterView>
     </main>
     <CommandPalette />
+    <ProjectPicker />
+    <ProjectForm />
     <ConfirmDialog />
     <ToastStack />
   </div>

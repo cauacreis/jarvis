@@ -1,4 +1,4 @@
-import { createApp } from './app'
+import { createApp, RESTORE_LIMIT } from './app'
 import { loadConfig } from './config'
 
 const config = loadConfig()
@@ -11,7 +11,7 @@ try {
     port: config.port,
     // Respostas longas chegam aos poucos; o máximo do Bun evita cortes no meio.
     idleTimeout: 255,
-    maxRequestBodySize: 210 * 1024 * 1024,
+    maxRequestBodySize: RESTORE_LIMIT + 1024 * 1024,
     fetch: (req, server) => app.fetch(req, server),
     websocket: app.websocket,
   })

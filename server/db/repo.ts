@@ -2,13 +2,16 @@ import type { Database } from 'bun:sqlite'
 import {
   DEFAULT_ASSISTANT_NAME,
   VOICES,
+  type AudioMime,
   type ConsensusDocument,
   type Depth,
   type Dossier,
   type ExportedSession,
   type Message,
+  type MessageAudio,
   type MessageVia,
   type Phase,
+  type Project,
   type ProfileItem,
   type ProfileKind,
   type ProfileStatus,
@@ -73,12 +76,13 @@ export interface SessionRow extends Session {
   profileSeq: number
 }
 
-const SESSION_COLUMNS = `s.id, s.kind, s.title, s.title_locked, s.status, s.phase, s.profile_seq, s.created_at, s.updated_at,
+const SESSION_COLUMNS = `s.id, s.project_id, s.kind, s.title, s.title_locked, s.status, s.phase, s.profile_seq, s.created_at, s.updated_at,
   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count`
 
 function toSession(r: Row): SessionRow {
   return {
     id: r.id as string,
+    projectId: (r.project_id as string | null) ?? null,
     kind: r.kind as SessionKind,
     title: r.title as string,
     titleLocked: r.title_locked === 1,
@@ -91,9 +95,29 @@ function toSession(r: Row): SessionRow {
   }
 }
 
+function toProject(r: Row): Project {
+  return {
+    id: r.id as string,
+    name: r.name as string,
+    notes: r.notes as string,
+    share: r.share === 1,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  }
+}
+
 export function publicSession(s: SessionRow): Session {
   const { profileSeq: _ignored, ...rest } = s
   return rest
+}
+
+/** As mensagens com os dados do áudio, sem o som, que é grande e só vai para quem toca. */
+const MESSAGES = `SELECT m.*, a.duration_ms AS audio_ms, a.peaks AS audio_peaks
+  FROM messages m LEFT JOIN audios a ON a.message_id = m.id`
+
+function toAudio(r: Row): MessageAudio | null {
+  if (typeof r.audio_ms !== 'number') return null
+  return { durationMs: r.audio_ms, peaks: String(r.audio_peaks ?? '').split(',').filter(Boolean).map(Number) }
 }
 
 function toMessage(r: Row): Message {
@@ -112,6 +136,7 @@ function toMessage(r: Row): Message {
     durationMs: (r.duration_ms as number | null) ?? null,
     interrupted: r.interrupted === 1,
     via: (r.via as MessageVia | null) ?? 'texto',
+    audio: toAudio(r),
     rating: Number(r.rating) as Message['rating'],
     correction: (r.correction as string | null) ?? null,
     createdAt: r.created_at as string,
@@ -228,13 +253,13 @@ export class Repo {
   }
 
   /** Grava uma conversa vinda de um arquivo exportado, com as falas na mesma numeração. */
-  insertExportedSession(s: ExportedSession, id: string, title: string) {
+  insertExportedSession(s: ExportedSession, id: string, title: string, projectId: string | null) {
     this.db
       .query(
-        `INSERT INTO sessions (id, kind, title, title_locked, status, phase, profile_seq, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, project_id, kind, title, title_locked, status, phase, profile_seq, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, s.kind, title, s.titleLocked ? 1 : 0, s.status, s.phase, s.profileSeq, s.createdAt, s.updatedAt)
+      .run(id, projectId, s.kind, title, s.titleLocked ? 1 : 0, s.status, s.phase, s.profileSeq, s.createdAt, s.updatedAt)
     const message = this.db.query(
       `INSERT INTO messages (id, session_id, seq, role, content, thinking, depth, action, model,
          prompt_tokens, output_tokens, duration_ms, interrupted, rating, correction, via, created_at)
@@ -271,14 +296,14 @@ export class Repo {
     return row ? toSession(row) : null
   }
 
-  createSession(kind: SessionKind, title = '', titleLocked = false): SessionRow {
+  createSession(kind: SessionKind, title = '', titleLocked = false, projectId: string | null = null): SessionRow {
     const id = newId()
     const at = now()
     this.db
       .query(
-        'INSERT INTO sessions (id, kind, title, title_locked, status, phase, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO sessions (id, project_id, kind, title, title_locked, status, phase, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(id, kind, title, titleLocked ? 1 : 0, 'ativa', 'ideia', at, at)
+      .run(id, projectId, kind, title, titleLocked ? 1 : 0, 'ativa', 'ideia', at, at)
     return this.getSession(id) as SessionRow
   }
 
@@ -294,6 +319,12 @@ export class Repo {
       ['profile_seq', patch.profileSeq],
     ])
     if (sql) this.db.query(`UPDATE sessions SET ${sql}, updated_at = ? WHERE id = ?`).run(...values, now(), id)
+    return this.getSession(id)
+  }
+
+  /** Muda de projeto sem mexer na ordem das sessões: guardar não é conversar. */
+  setSessionProject(id: string, projectId: string | null): SessionRow | null {
+    this.db.query('UPDATE sessions SET project_id = ? WHERE id = ?').run(projectId, id)
     return this.getSession(id)
   }
 
@@ -316,17 +347,100 @@ export class Repo {
     return this.db.query('DELETE FROM sessions WHERE id = ?').run(id).changes > 0
   }
 
+  // Projetos
+
+  /** Em ordem alfabética: a lista não muda de lugar enquanto a pessoa trabalha. */
+  listProjects(): Project[] {
+    return (this.db.query('SELECT * FROM projects').all() as Row[])
+      .map(toProject)
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base', numeric: true }) || a.id.localeCompare(b.id))
+  }
+
+  getProject(id: string): Project | null {
+    const row = this.db.query('SELECT * FROM projects WHERE id = ?').get(id) as Row | null
+    return row ? toProject(row) : null
+  }
+
+  createProject(p: Pick<Project, 'name' | 'notes' | 'share'>, id = newId()): Project {
+    const at = now()
+    this.db
+      .query('INSERT INTO projects (id, name, notes, share, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, p.name, p.notes, p.share ? 1 : 0, at, at)
+    return this.getProject(id) as Project
+  }
+
+  updateProject(id: string, patch: Partial<Pick<Project, 'name' | 'notes' | 'share'>>): Project | null {
+    const { sql, values } = assignments([
+      ['name', patch.name],
+      ['notes', patch.notes],
+      ['share', patch.share === undefined ? undefined : patch.share ? 1 : 0],
+    ])
+    if (sql) this.db.query(`UPDATE projects SET ${sql}, updated_at = ? WHERE id = ?`).run(...values, now(), id)
+    return this.getProject(id)
+  }
+
+  /** As conversas do projeto continuam, fora de qualquer projeto. */
+  deleteProject(id: string): boolean {
+    return this.db.query('DELETE FROM projects WHERE id = ?').run(id).changes > 0
+  }
+
+  /** O dossiê das outras conversas do projeto, da mais recente para a mais antiga. */
+  listProjectDossiers(projectId: string, exceptSessionId: string): { title: string; dossier: Dossier; personSeqs: Set<number> }[] {
+    const rows = this.db
+      .query(
+        `SELECT s.id, s.title FROM sessions s
+         WHERE s.project_id = ? AND s.id != ? AND s.kind = 'ideia' AND s.status != 'arquivada'
+         ORDER BY s.updated_at DESC LIMIT 12`,
+      )
+      .all(projectId, exceptSessionId) as { id: string; title: string }[]
+    const spoken = this.db.query("SELECT seq FROM messages WHERE session_id = ? AND role = 'user'")
+    return rows.map((r) => ({
+      title: r.title,
+      dossier: this.getDossier(r.id).dossier,
+      personSeqs: new Set((spoken.all(r.id) as { seq: number }[]).map((m) => m.seq)),
+    }))
+  }
+
   // Mensagens
 
   listMessages(sessionId: string): Message[] {
-    return (this.db.query('SELECT * FROM messages WHERE session_id = ? ORDER BY seq').all(sessionId) as Row[]).map(
-      toMessage,
-    )
+    return (this.db.query(`${MESSAGES} WHERE m.session_id = ? ORDER BY m.seq`).all(sessionId) as Row[]).map(toMessage)
   }
 
   getMessage(id: string): Message | null {
-    const row = this.db.query('SELECT * FROM messages WHERE id = ?').get(id) as Row | null
+    const row = this.db.query(`${MESSAGES} WHERE m.id = ?`).get(id) as Row | null
     return row ? toMessage(row) : null
+  }
+
+  // Áudios: entram já transcritos, sem mensagem, e passam a ser dela no envio.
+
+  insertAudio(a: { mime: AudioMime; durationMs: number; peaks: number[]; transcript: string; data: Uint8Array }): string {
+    const id = newId()
+    this.db
+      .query('INSERT INTO audios (id, mime, duration_ms, peaks, transcript, created_at, data) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, a.mime, a.durationMs, a.peaks.join(','), a.transcript, now(), a.data)
+    return id
+  }
+
+  /** A transcrição de um áudio que ainda não virou mensagem. */
+  pendingTranscript(audioId: string): string | null {
+    const row = this.db.query('SELECT transcript FROM audios WHERE id = ? AND message_id IS NULL').get(audioId) as {
+      transcript: string
+    } | null
+    return row?.transcript ?? null
+  }
+
+  attachAudio(audioId: string, messageId: string) {
+    this.db.query('UPDATE audios SET message_id = ? WHERE id = ? AND message_id IS NULL').run(messageId, audioId)
+  }
+
+  getAudio(messageId: string): { mime: string; data: Uint8Array } | null {
+    return this.db.query('SELECT mime, data FROM audios WHERE message_id = ?').get(messageId) as { mime: string; data: Uint8Array } | null
+  }
+
+  /** Áudios transcritos que nunca viraram mensagem: a pessoa desistiu ou fechou o app. */
+  deleteStaleAudios(before: Date) {
+    this.db.query('DELETE FROM audios WHERE message_id IS NULL AND created_at < ?').run(before.toISOString())
   }
 
   nextSeq(sessionId: string): number {

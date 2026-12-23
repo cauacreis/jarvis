@@ -13,6 +13,7 @@ import {
   type ProfileData,
   type ProfileItem,
   type ProfileKind,
+  type Project,
   type QuickAction,
   type ServerEvent,
   type Session,
@@ -22,6 +23,7 @@ import {
   type StatusInfo,
 } from '@shared/types'
 import { api, streamNdjson } from './api'
+import { recording, rememberAudio, uploadClip, type Clip } from './audio'
 import { errorText, toast } from './ui'
 
 /** Uma resposta ou um encerramento chegando aos poucos. */
@@ -43,6 +45,7 @@ export const store = reactive({
   status: null as StatusInfo | null,
   sessions: [] as Session[],
   sessionsLoaded: false,
+  projects: [] as Project[],
   details: {} as Record<string, SessionDetail>,
   streams: {} as Record<string, StreamState>,
   dossierState: {} as Record<string, DossierState>,
@@ -52,12 +55,16 @@ export const store = reactive({
   inCall: null as string | null,
   /** Texto ainda não enviado de cada caixa de mensagem. */
   drafts: {} as Record<string, string>,
+  /** Áudio gravado ou escolhido, ainda não enviado, de cada caixa de mensagem. */
+  clips: {} as Record<string, Clip>,
+  /** Sessões em que um áudio enviado está sendo transcrito. */
+  sending: {} as Record<string, { messageId: string; percent: number }>,
   profile: null as ProfileData | null,
 })
 
 export function isBusy(sessionId: string): boolean {
   const stream = store.streams[sessionId]
-  return (!!stream && !stream.error) || !!store.elsewhere[sessionId]
+  return (!!stream && !stream.error) || !!store.sending[sessionId] || !!store.elsewhere[sessionId]
 }
 
 export function canChat(): boolean {
@@ -77,11 +84,50 @@ export async function loadSessions() {
 
 export async function loadSession(id: string): Promise<SessionDetail> {
   const detail = await api.get<SessionDetail>(`/api/sessions/${id}`)
+  // O áudio que ainda está sendo transcrito só existe na tela: não some numa recarga.
+  const sending = store.details[id]?.messages.find((m) => m.id === store.sending[id]?.messageId)
+  if (sending) detail.messages.push(sending)
   store.details[id] = detail
   store.elsewhere[id] = detail.generating && !store.streams[id]
   if (detail.dossierUpdating) store.dossierState[id] = 'atualizando'
   else if (store.dossierState[id] === 'atualizando') store.dossierState[id] = 'pronto'
   return detail
+}
+
+// Projetos
+
+export async function loadProjects() {
+  store.projects = await api.get<Project[]>('/api/projects')
+}
+
+export function projectById(id: string): Project | null {
+  return store.projects.find((p) => p.id === id) ?? null
+}
+
+type ProjectData = Pick<Project, 'name' | 'notes' | 'share'>
+
+export async function createProject(data: ProjectData): Promise<Project> {
+  const project = await api.post<Project>('/api/projects', data)
+  await loadProjects()
+  return project
+}
+
+export async function updateProject(id: string, data: Partial<ProjectData>) {
+  await api.patch<Project>(`/api/projects/${id}`, data)
+  await loadProjects()
+}
+
+export async function deleteProject(id: string) {
+  await api.delete(`/api/projects/${id}`)
+  await Promise.all([loadProjects(), loadSessions()])
+}
+
+export async function moveSession(id: string, projectId: string | null) {
+  upsertSession(await api.patch<Session>(`/api/sessions/${id}`, { projectId }))
+}
+
+export function sessionTitle(session: Session): string {
+  return session.title || (session.kind === 'apresentacao' ? 'Apresentação' : 'Nova sessão')
 }
 
 function upsertSession(session: Session) {
@@ -111,8 +157,8 @@ function removeMessage(sessionId: string, id: string) {
 
 // Sessões
 
-export async function createSession(kind: 'ideia' | 'apresentacao' = 'ideia'): Promise<SessionDetail> {
-  const detail = await api.post<SessionDetail>('/api/sessions', { kind })
+export async function createSession(kind: 'ideia' | 'apresentacao' = 'ideia', projectId: string | null = null): Promise<SessionDetail> {
+  const detail = await api.post<SessionDetail>('/api/sessions', { kind, projectId })
   store.details[detail.session.id] = detail
   upsertSession(detail.session)
   return detail
@@ -130,12 +176,26 @@ export async function reopenSession(id: string) {
   upsertSession(await api.post<Session>(`/api/sessions/${id}/reopen`))
 }
 
-export async function deleteSession(id: string) {
-  await api.delete(`/api/sessions/${id}`)
+function forgetSession(id: string) {
   store.sessions = store.sessions.filter((s) => s.id !== id)
   delete store.details[id]
   delete store.streams[id]
   delete store.drafts[id]
+  delete store.clips[id]
+}
+
+export async function deleteSession(id: string) {
+  await api.delete(`/api/sessions/${id}`)
+  forgetSession(id)
+}
+
+/** Ao sair de uma conversa em que nada ficou, como a de um áudio sem fala, ela some da lista. */
+export async function dropIfBlank(id: string) {
+  const detail = store.details[id]
+  if (!detail || detail.messages.length || detail.session.kind !== 'ideia' || isBusy(id)) return
+  if (store.clips[id] || store.drafts[id]?.trim() || recording.key === id) return
+  const { ok } = await api.delete<{ ok: boolean }>(`/api/sessions/${id}?vazia=1`)
+  if (ok) forgetSession(id)
 }
 
 // Conversa
@@ -156,6 +216,7 @@ function blankMessage(sessionId: string, seq: number, content: string, depth: De
     durationMs: null,
     interrupted: false,
     via: 'texto',
+    audio: null,
     rating: 0,
     correction: null,
     createdAt: new Date().toISOString(),
@@ -200,7 +261,7 @@ export function applyLiveChat(sessionId: string, event: ChatEvent) {
   }
 }
 
-async function runReply(sessionId: string, path: string, body: object, local: { messageId?: string; draft?: string }) {
+async function runReply(sessionId: string, path: string, body: object, local: { messageId?: string; draft?: string; clip?: Clip }) {
   const current = store.streams[sessionId]
   if (current && !current.error) return
   store.streams[sessionId] = {
@@ -222,6 +283,7 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
         case 'start':
           started = true
           if (local.messageId) removeMessage(sessionId, local.messageId)
+          if (local.clip && event.userMessage) rememberAudio(event.userMessage.id, local.clip.url)
           if (event.userMessage) upsertMessage(sessionId, event.userMessage)
           live.assistantSeq = event.assistantSeq
           live.notice = event.notice
@@ -250,6 +312,7 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
     delete store.streams[sessionId]
     if (local.messageId) removeMessage(sessionId, local.messageId)
     if (local.draft && !store.drafts[sessionId]) store.drafts[sessionId] = local.draft
+    if (local.clip) store.clips[sessionId] = local.clip
     toast(live.error ?? 'Não consegui enviar. Tente de novo.', 'erro')
     void loadSession(sessionId).catch(() => {})
     return
@@ -276,6 +339,44 @@ export function sendMessage(sessionId: string, input: { content?: string; action
   )
 }
 
+const uploads = new Map<string, AbortController>()
+
+/** Um áudio vira mensagem em dois passos: primeiro é transcrito, depois segue como qualquer outra. */
+export async function sendClip(sessionId: string, clip: Clip, depth: DepthChoice) {
+  const detail = store.details[sessionId]
+  if (!detail || isBusy(sessionId)) {
+    store.clips[sessionId] = clip
+    return
+  }
+  delete store.clips[sessionId]
+  const message = blankMessage(sessionId, (detail.messages.at(-1)?.seq ?? 0) + 1, clip.uploaded?.text ?? '', depth === 'auto' ? 'rapido' : depth, null)
+  message.audio = { durationMs: clip.durationMs, peaks: clip.peaks }
+  rememberAudio(message.id, clip.url)
+  detail.messages.push(message)
+
+  if (!clip.uploaded) {
+    const ctrl = new AbortController()
+    uploads.set(sessionId, ctrl)
+    store.sending[sessionId] = { messageId: message.id, percent: 0 }
+    const sending = store.sending[sessionId]
+    try {
+      clip.uploaded = await uploadClip(clip, (percent) => (sending.percent = percent), ctrl.signal)
+      const shown = store.details[sessionId]?.messages.find((m) => m.id === message.id)
+      if (shown) shown.content = clip.uploaded.text
+    } catch (error) {
+      // Nada se perde: o áudio volta para a caixa, pronto para tentar de novo.
+      removeMessage(sessionId, message.id)
+      store.clips[sessionId] = clip
+      if (!ctrl.signal.aborted) toast(errorText(error), 'erro')
+      return
+    } finally {
+      uploads.delete(sessionId)
+      delete store.sending[sessionId]
+    }
+  }
+  await runReply(sessionId, `/api/sessions/${sessionId}/messages`, { audio: clip.uploaded.id, depth }, { messageId: message.id, clip })
+}
+
 export function regenerate(sessionId: string, depth: DepthChoice) {
   const detail = store.details[sessionId]
   const lastUser = detail?.messages.findLast((m) => m.role === 'user')
@@ -295,6 +396,11 @@ export function editLast(sessionId: string, content: string, depth: DepthChoice)
 }
 
 export async function stopReply(sessionId: string) {
+  const upload = uploads.get(sessionId)
+  if (upload) {
+    upload.abort()
+    return
+  }
   try {
     await api.post(`/api/sessions/${sessionId}/stop`)
   } catch (error) {
@@ -418,6 +524,9 @@ function handle(event: ServerEvent) {
     case 'sessions':
       reloadSessionsSoon()
       break
+    case 'projects':
+      void loadProjects().catch(() => {})
+      break
     case 'session':
       upsertSession(event.session)
       break
@@ -457,7 +566,7 @@ function handle(event: ServerEvent) {
 }
 
 async function resync() {
-  await Promise.allSettled([loadStatus(), loadSessions(), ...Object.keys(store.details).map((id) => loadSession(id))])
+  await Promise.allSettled([loadStatus(), loadProjects(), loadSessions(), ...Object.keys(store.details).map((id) => loadSession(id))])
 }
 
 export function connectEvents() {
@@ -490,14 +599,15 @@ export function preferredDepth(): DepthChoice {
 }
 
 const READ_AHEAD_EVERY_MS = 20_000
-let lastReadAhead = { sessionId: undefined as string | null | undefined, at: 0 }
+let lastReadAhead = { key: '', at: 0 }
 
 /** A pessoa vai escrever: o modelo já lê a conversa, e a resposta começa bem antes. */
-export function readAhead(sessionId: string | null) {
+export function readAhead(sessionId: string | null, projectId: string | null = null) {
   if (!canChat() || store.inCall || (sessionId && isBusy(sessionId))) return
-  if (lastReadAhead.sessionId === sessionId && Date.now() - lastReadAhead.at < READ_AHEAD_EVERY_MS) return
-  lastReadAhead = { sessionId, at: Date.now() }
-  void api.post('/api/aquecer', { sessao: sessionId }).catch(() => {})
+  const key = `${sessionId}/${projectId}`
+  if (lastReadAhead.key === key && Date.now() - lastReadAhead.at < READ_AHEAD_EVERY_MS) return
+  lastReadAhead = { key, at: Date.now() }
+  void api.post('/api/aquecer', { sessao: sessionId, projeto: projectId }).catch(() => {})
 }
 
 /** Como o assistente se chama: escolhido no primeiro uso e em Ajustes. */

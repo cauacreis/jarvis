@@ -17,11 +17,18 @@ import {
 import { LIMITS, type Message } from '@shared/types'
 import { assistantName, rateMessage } from '@/store'
 import { seconds, time, toastError, ui } from '@/ui'
+import AudioPlayer from './AudioPlayer.vue'
 import InlineEditor from './InlineEditor.vue'
 import MarkdownText from './MarkdownText.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 
-const props = defineProps<{ message: Message; canRegenerate: boolean; canEdit: boolean }>()
+const props = defineProps<{
+  message: Message
+  canRegenerate: boolean
+  canEdit: boolean
+  /** Áudio ainda sendo transcrito: quanto já foi, em porcentagem. */
+  listening?: number
+}>()
 const emit = defineEmits<{ regenerate: []; edit: [content: string] }>()
 
 const ACTION_ICONS = { aprofundar: Microscope, caminhos: Signpost, atacar: Crosshair, onde: MapPin } as const
@@ -30,6 +37,12 @@ const isUser = computed(() => props.message.role === 'user')
 const copied = ref(false)
 const correcting = ref(false)
 const editing = ref(false)
+
+// Um áudio comprido vira muito texto: aparece o começo, e o resto a um clique.
+const LONG_TRANSCRIPT = 900
+const unfolded = ref(false)
+const folds = computed(() => !!props.message.audio && props.message.content.length > LONG_TRANSCRIPT)
+const editLabel = computed(() => (props.message.audio ? 'Corrigir o texto e enviar de novo' : 'Editar e enviar de novo'))
 
 const meta = computed(() => {
   const parts: string[] = []
@@ -91,7 +104,7 @@ function saveEdit(text: string) {
       <Mic v-if="message.via === 'voz'" :size="14" :stroke-width="1.5" class="shrink-0 text-fg-3" aria-label="Falada na ligação" />
       <span v-if="!isUser && message.depth === 'profundo'" class="text-[12px] text-fg-3">Profundo</span>
       <div
-        v-if="isUser && !editing"
+        v-if="isUser && !editing && listening === undefined"
         class="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100"
       >
         <button type="button" class="btn btn-quiet btn-icon-sm" :aria-label="copied ? 'Copiado' : 'Copiar'" :title="copied ? 'Copiado' : 'Copiar'" @click="copy">
@@ -102,8 +115,8 @@ function saveEdit(text: string) {
           v-if="canEdit && !message.action"
           type="button"
           class="btn btn-quiet btn-icon-sm"
-          aria-label="Editar e enviar de novo"
-          title="Editar e enviar de novo"
+          :aria-label="editLabel"
+          :title="editLabel"
           @click="editing = true"
         >
           <Pencil :size="16" :stroke-width="1.5" />
@@ -112,8 +125,13 @@ function saveEdit(text: string) {
     </header>
 
     <template v-if="isUser">
+      <AudioPlayer v-if="message.audio" class="mb-2.5" :message-id="message.id" :duration-ms="message.audio.durationMs" :peaks="message.audio.peaks" />
+      <p v-if="listening !== undefined" class="flex items-baseline gap-2 text-[14px] text-fg-3" role="status">
+        {{ assistantName }} está ouvindo
+        <span v-if="listening > 0" class="meta" aria-hidden="true">{{ listening }}%</span>
+      </p>
       <InlineEditor
-        v-if="editing"
+        v-else-if="editing"
         :initial="message.content"
         :maxlength="LIMITS.message"
         save-label="Enviar de novo"
@@ -124,7 +142,12 @@ function saveEdit(text: string) {
         <component :is="ACTION_ICONS[message.action]" :size="16" :stroke-width="1.5" class="text-fg-3" />
         {{ message.content }}
       </p>
-      <p v-else class="whitespace-pre-wrap break-words text-[15px] leading-6">{{ message.content }}</p>
+      <template v-else>
+        <p class="whitespace-pre-wrap break-words text-[15px] leading-6" :class="folds && !unfolded ? 'line-clamp-[8]' : ''">{{ message.content }}</p>
+        <button v-if="folds" type="button" class="btn btn-quiet btn-xs -ml-2.5 mt-1" @click="unfolded = !unfolded">
+          {{ unfolded ? 'Mostrar menos' : 'Mostrar tudo' }}
+        </button>
+      </template>
     </template>
 
     <template v-else>

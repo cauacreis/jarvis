@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { VOICES, type VoiceState } from '../../shared/types'
-import { decodeJson, encodeFrame, encodeJson, FrameReader, splitSpeech } from './protocolo'
+import { decodeJson, encodeFrame, encodeJson, FrameReader, numbered, splitSpeech } from './protocolo'
 
 // O processo Python que ouve e fala (voz/servico.py). Sobe na primeira ligação,
 // fica carregado enquanto houver ligação e desce depois de um tempo parado, para
@@ -10,6 +10,13 @@ import { decodeJson, encodeFrame, encodeJson, FrameReader, splitSpeech } from '.
 
 export type VoiceEvent =
   | { ev: 'pronto'; vozes: string[]; segundosCarga: number }
+  /** A voz que fala, quando o serviço começou só para ouvir. */
+  | { ev: 'voz_pronta' }
+  | { ev: 'voz_falhou'; mensagem: string }
+  /** Um áudio inteiro sendo transcrito: "feito" vai de 0 a 1. */
+  | { ev: 'transcricao'; id: number; feito: number }
+  | { ev: 'transcricao_fim'; id: number; texto: string; segundos: number }
+  | { ev: 'transcricao_erro'; id: number; mensagem: string }
   | { ev: 'fala_inicio'; durante_voz: boolean }
   | { ev: 'fala_pausa' }
   | { ev: 'fala_aberta' }
@@ -82,14 +89,19 @@ export function missingParts(paths: VoicePaths): string[] {
 }
 
 type Listener = (event: VoiceEvent) => void
+type Ready = Extract<VoiceEvent, { ev: 'pronto' }>
 
 const IDLE_STOP_MS = 10 * 60_000
 const START_TIMEOUT_MS = 180_000
 
 export class VoiceService {
   private proc: ReturnType<typeof Bun.spawn> | null = null
-  private starting: Promise<Extract<VoiceEvent, { ev: 'pronto' }>> | null = null
-  private ready: Extract<VoiceEvent, { ev: 'pronto' }> | null = null
+  private starting: Promise<Ready> | null = null
+  private ready: Ready | null = null
+  /** A voz que fala está carregada: ela não vem quando o serviço começa só para ouvir. */
+  private speech = false
+  private loadingSpeech: Promise<void> | null = null
+  private nextTranscription = 1
   private listeners = new Set<Listener>()
   private users = 0
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -140,7 +152,88 @@ export class VoiceService {
     this.idleTimer = setTimeout(() => this.stop(), IDLE_STOP_MS)
   }
 
-  start(): Promise<Extract<VoiceEvent, { ev: 'pronto' }>> {
+  /** O que falta instalar para a voz funcionar. */
+  missing(): string[] {
+    return missingParts(this.paths)
+  }
+
+  /**
+   * Chama o reconhecimento de volta para a memória. Parado, com o computador cheio, o Windows
+   * leva o modelo para o disco; assim ele volta enquanto a pessoa fala, e não depois do envio.
+   */
+  wake() {
+    if (this.ready) this.send({ cmd: 'acordar' })
+  }
+
+  /** Com speak: false, carrega só o reconhecimento: começa bem antes e ocupa menos memória. */
+  async start({ speak = true }: { speak?: boolean } = {}): Promise<Ready> {
+    const ready = await this.launch(speak)
+    if (speak && !this.speech) await this.loadSpeech()
+    return ready
+  }
+
+  private loadSpeech(): Promise<void> {
+    this.loadingSpeech ??= new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer)
+        off()
+        this.loadingSpeech = null
+        if (error) reject(error)
+        else resolve()
+      }
+      const timer = setTimeout(() => finish(new Error('A voz demorou demais para começar.')), START_TIMEOUT_MS)
+      const off = this.subscribe((event) => {
+        if (event.ev === 'voz_pronta') {
+          this.speech = true
+          finish()
+        } else if (event.ev === 'voz_falhou') finish(new Error(event.mensagem))
+        else if (event.ev === 'saiu') finish(new Error(this.exitMessage()))
+      })
+      this.send({ cmd: 'preparar_voz' })
+    })
+    return this.loadingSpeech
+  }
+
+  /** Transcreve um áudio inteiro (PCM de 16 bits, 16 kHz) e conta o andamento, de 0 a 1. */
+  async *transcribe(pcm16k: Uint8Array, signal: AbortSignal): AsyncGenerator<{ done: number; text: string | null }> {
+    await this.start({ speak: false })
+    if (signal.aborted) return
+    const id = this.nextTranscription++
+    const events: VoiceEvent[] = []
+    let wake = () => {}
+    let finished = false
+    const off = this.subscribe((event) => {
+      const mine = (event.ev === 'transcricao' || event.ev === 'transcricao_fim' || event.ev === 'transcricao_erro') && event.id === id
+      if (!mine && event.ev !== 'saiu') return
+      events.push(event)
+      wake()
+    })
+    const onAbort = () => wake()
+    signal.addEventListener('abort', onAbort)
+    try {
+      this.write(encodeFrame('T', numbered(id, pcm16k)))
+      while (!signal.aborted) {
+        const event = events.shift()
+        if (!event) {
+          await new Promise<void>((resolve) => (wake = resolve))
+          continue
+        }
+        if (event.ev === 'transcricao') yield { done: event.feito, text: null }
+        else {
+          finished = true
+          if (event.ev !== 'transcricao_fim') throw new Error(event.ev === 'transcricao_erro' ? event.mensagem : this.exitMessage())
+          yield { done: 1, text: event.texto }
+          return
+        }
+      }
+    } finally {
+      off()
+      signal.removeEventListener('abort', onAbort)
+      if (!finished) this.send({ cmd: 'cancelar_transcricao', id })
+    }
+  }
+
+  private launch(speak: boolean): Promise<Ready> {
     if (this.ready && this.proc) return Promise.resolve(this.ready)
     if (this.starting) return this.starting
     if (this.proc) this.stop()
@@ -149,8 +242,9 @@ export class VoiceService {
 
     this.lastError = null
     this.stderrTail = []
+    this.speech = false
     const proc = Bun.spawn(
-      [this.paths.python, '-I', '-X', 'utf8', this.paths.script, '--modelos', this.paths.models],
+      [this.paths.python, '-I', '-X', 'utf8', this.paths.script, '--modelos', this.paths.models, ...(speak ? [] : ['--so-ouvir'])],
       {
         cwd: this.paths.dir,
         stdin: 'pipe',
@@ -161,7 +255,7 @@ export class VoiceService {
     )
     this.proc = proc
 
-    const starting = new Promise<Extract<VoiceEvent, { ev: 'pronto' }>>((resolve, reject) => {
+    const starting = new Promise<Ready>((resolve, reject) => {
       const timer = setTimeout(() => {
         off()
         reject(new Error('A voz demorou demais para começar.'))
@@ -171,6 +265,7 @@ export class VoiceService {
         if (event.ev === 'pronto') {
           clearTimeout(timer)
           off()
+          this.speech = speak
           resolve(event)
         } else if ((event.ev === 'erro' && event.fatal) || event.ev === 'saiu') {
           clearTimeout(timer)
@@ -197,6 +292,7 @@ export class VoiceService {
       if (this.proc !== proc) return
       this.proc = null
       this.ready = null
+      this.speech = false
       if (code !== 0 && code !== null) this.log(`a voz parou (código ${code}): ${this.stderrTail.slice(-5).join(' | ')}`)
       this.emit({ ev: 'saiu', codigo: code })
     })
@@ -263,6 +359,7 @@ export class VoiceService {
     const proc = this.proc
     this.proc = null
     this.ready = null
+    this.speech = false
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.idleTimer = null
     if (!proc) return

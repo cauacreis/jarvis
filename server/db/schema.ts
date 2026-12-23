@@ -73,6 +73,31 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE messages ADD COLUMN via TEXT NOT NULL DEFAULT 'texto' CHECK (via IN ('texto', 'voz'));
   `,
+  // v3: projetos, que agrupam conversas, e o áudio das mensagens faladas. Apagar um projeto
+  // não apaga as conversas dele. O áudio fica na última coluna: ler o resto da linha não o carrega.
+  `
+  CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    share INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects (id) ON DELETE SET NULL;
+  CREATE INDEX sessions_project_idx ON sessions (project_id);
+
+  CREATE TABLE audios (
+    id TEXT PRIMARY KEY,
+    message_id TEXT UNIQUE REFERENCES messages (id) ON DELETE CASCADE,
+    mime TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    peaks TEXT NOT NULL,
+    transcript TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    data BLOB NOT NULL
+  );
+  `,
 ]
 
 export const REQUIRED_TABLES = ['sessions', 'messages', 'dossiers', 'profile_items', 'documents', 'settings', 'meta']

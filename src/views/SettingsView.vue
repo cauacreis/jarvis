@@ -212,7 +212,7 @@ async function restore(event: Event) {
         <section id="voz" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
           <div>
             <h2 class="text-[15px] font-medium">Voz</h2>
-            <p class="mt-1 text-[13px] leading-5 text-fg-3">Para a ligação. Ouve e fala neste computador, sem internet.</p>
+            <p class="mt-1 text-[13px] leading-5 text-fg-3">Para a ligação e os áudios. Ouve e fala neste computador, sem internet.</p>
           </div>
           <VoiceSettings />
         </section>
@@ -300,7 +300,7 @@ async function restore(event: Event) {
               <div class="min-w-[220px] flex-1">
                 <p class="text-[14px]">Exportar conversas</p>
                 <p class="mt-0.5 text-[13px] leading-5 text-fg-3">
-                  Todas as conversas, com dossiês e documentos, num arquivo que outro JARVIS importa.
+                  Todas as conversas, com projetos, dossiês e documentos, num arquivo que outro JARVIS importa. Áudios vão só como texto.
                 </p>
               </div>
               <a class="btn btn-secondary btn-sm" href="/api/export" download>
@@ -325,7 +325,7 @@ async function restore(event: Event) {
             <div class="flex flex-wrap items-center gap-4">
               <div class="min-w-[220px] flex-1">
                 <p class="text-[14px]">Cópia de segurança</p>
-                <p class="mt-0.5 text-[13px] leading-5 text-fg-3">Conversas, dossiês, documentos e perfil, num arquivo só.</p>
+                <p class="mt-0.5 text-[13px] leading-5 text-fg-3">Conversas, projetos, áudios, documentos e perfil, num arquivo só.</p>
               </div>
               <a class="btn btn-secondary btn-sm" href="/api/backup" download>
                 <Download :size="16" :stroke-width="1.5" />

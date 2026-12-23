@@ -37,7 +37,14 @@ export function needsThought(text: string, action: QuickAction | null = null): b
 }
 
 /** O tamanho de resposta que a fala pede. Depende só do que fica salvo na mensagem. */
-export function paceReminder(m: Pick<Message, 'content' | 'action' | 'via' | 'depth'>): string {
+export function paceReminder(m: Pick<Message, 'content' | 'action' | 'via' | 'depth' | 'audio'>): string {
+  const pace = paceOf(m)
+  return m.audio ? `${pace} ${AUDIO_NOTE}`.trim() : pace
+}
+
+const AUDIO_NOTE = '[Esta fala veio de um áudio transcrito e pode ter palavra trocada: na dúvida, confirme.]'
+
+function paceOf(m: Pick<Message, 'content' | 'action' | 'via' | 'depth'>): string {
   const elaborate = m.depth === 'profundo' || needsThought(m.content, m.action)
   if (m.via === 'voz') {
     return elaborate
