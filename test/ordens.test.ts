@@ -64,6 +64,12 @@ describe('pedidos entendidos por regra', () => {
   test.each<[string, string[]]>([
     ['quero que você abra o Spotify', ['abrir alvo=Spotify']],
     ['quero abrir o Word', ['abrir alvo=Word']],
+    ['quero abrir uma planilha de custos', ['abrir alvo=custos tipo=arquivo formato=planilha']],
+    // Contar uma ideia a quem está perto do relógio não pode virar "não achei neste computador".
+    ['Quero abrir uma escola de violão.', []],
+    ['eu queria abrir um negócio de marmita com meu irmão', []],
+    ['preciso abrir uma empresa', []],
+    ['quero abrir meu próprio negócio', []],
     ['abrir uma pasta downloads', ['abrir alvo=downloads tipo=pasta']],
     ['abre', ['abrir_achado numero=1']],
     ['minimiza', ['janela fazer=minimizar']],

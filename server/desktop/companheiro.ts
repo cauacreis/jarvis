@@ -2,7 +2,19 @@
 // pelo menu ou pelo nome; a conversa acontece por aqui, na sessão dos pedidos rápidos. O
 // microfone e a voz vão e vêm por um WebSocket, e o que se vê é um cartão no canto da tela.
 
-import { isOutside, type ActionRecord, type CallServerMessage, type CallState, type ChatEvent, type CompanionStatus, type ConfirmRequest } from '../../shared/types'
+import {
+  CAMERA_STATES,
+  GESTURES,
+  isOutside,
+  type ActionRecord,
+  type CallServerMessage,
+  type CallState,
+  type CameraState,
+  type ChatEvent,
+  type CompanionStatus,
+  type ConfirmRequest,
+  type GestureName,
+} from '../../shared/types'
 import type { Repo } from '../db/repo'
 import type { EventBus } from '../events'
 import { errorMessage } from '../http'
@@ -13,6 +25,8 @@ import { Outside } from '../llm/fora'
 import { Call } from '../voz/ligacao'
 import type { VoiceEvent, VoiceService } from '../voz/servico'
 import type { Confirmations } from './confirmacao'
+import { actOf, cameraWanted, meanings, type Scene, type Sign, toSigns } from './gestos'
+import type { Step } from './ordens'
 
 type Microphone = 'fechado' | 'espera' | 'conversa'
 
@@ -35,7 +49,7 @@ export interface Card {
 }
 
 export type ToCompanion =
-  | { type: 'config'; nome: string; vozInstalada: boolean; atenderPeloNome: boolean; atalho: string }
+  | { type: 'config'; nome: string; vozInstalada: boolean; atenderPeloNome: boolean; atalho: string; verGestos: boolean }
   | ({ type: 'cartao' } & Card)
   | { type: 'cartao'; estado: 'oculto' }
   /** A foto que a câmera tirou, em base64: vai uma vez, e o cartão diz quando mostrar. */
@@ -47,6 +61,10 @@ export type ToCompanion =
   | { type: 'pausar' | 'continuar' | 'calar' | 'som' }
   /** Abre a janela do JARVIS nesta página. */
   | { type: 'abrir'; caminho: string }
+  /** A câmera fica aberta ou não, e o que cada gesto faz agora. */
+  | { type: 'gestos'; camera: boolean; valem: Sign[] }
+  /** O gesto foi atendido: o que dizer no aviso. */
+  | { type: 'gesto-fez'; texto: string }
   | BellMessage
 
 export type FromCompanion =
@@ -58,7 +76,9 @@ export type FromCompanion =
   | { type: 'fechar' }
   | { type: 'tocando' | 'tocou'; id: number }
   | { type: 'microfone'; ok: boolean; mensagem: string }
-  | { type: 'opcao'; nome: 'atenderPeloNome'; on: boolean }
+  | { type: 'opcao'; nome: 'atenderPeloNome' | 'verGestos'; on: boolean }
+  | { type: 'gesto'; gesto: GestureName; vale: string }
+  | { type: 'camera'; estado: CameraState; mensagem: string }
   | { type: 'atalho'; ok: boolean }
   | { type: 'inicio'; on: boolean }
   | { type: 'tela'; bloqueada: boolean }
@@ -98,7 +118,11 @@ function wellFormed(m: Record<string, unknown>): boolean {
     case 'microfone':
       return typeof m.ok === 'boolean' && isText(m.mensagem, 300)
     case 'opcao':
-      return m.nome === 'atenderPeloNome' && typeof m.on === 'boolean'
+      return (m.nome === 'atenderPeloNome' || m.nome === 'verGestos') && typeof m.on === 'boolean'
+    case 'gesto':
+      return GESTURES.includes(m.gesto as GestureName) && isText(m.vale, 1000)
+    case 'camera':
+      return CAMERA_STATES.includes(m.estado as CameraState) && isText(m.mensagem, 300)
     case 'atalho':
       return typeof m.ok === 'boolean'
     case 'inicio':
@@ -120,6 +144,12 @@ export interface CompanionDeps {
   prepare: () => void
   /** A janela do JARVIS está numa ligação, ou instalando a voz: o microfone não é daqui. */
   busy: () => boolean
+  /** A ligação da janela, se houver: os gestos também valem nela. */
+  windowCall: () => Call | null
+  /** As ações no computador estão ligadas? */
+  handsOn: () => boolean
+  /** Faz sem abrir conversa. Nulo: o pedido precisa de uma. */
+  quietly: (order: string | Step, sessionId: string) => Promise<string | null>
   send: (message: ToCompanion) => void
   sendAudio: (bytes: Uint8Array) => void
   log: (message: string, error?: unknown) => void
@@ -134,6 +164,8 @@ const DRAW_MS = 60
 /** Sem ninguém falar, o cartão some depois disto. */
 const QUIET_S = { chamado: 9, pergunta: 14, resposta: 6, erro: 12 }
 const RETRY_MS = [3_000, 15_000, 60_000]
+/** Experimentar os gestos termina sozinho depois disto: a página pode ter sumido sem avisar. */
+const TRY_MS = 120_000
 
 export class Companion {
   private call: Call | null = null
@@ -154,11 +186,16 @@ export class Companion {
   private retry: ReturnType<typeof setTimeout> | null = null
   private closed = false
   private locked = false
+  private staring = 0
   private hotkeyOk = true
   private startsWithWindows = false
   /** Avisa os lembretes. Começa quando o programa se apresenta: antes disso não se sabe se a tela está bloqueada. */
   private bell: Bell | null = null
   portable = false
+  private camera: CompanionStatus['camera'] = { state: 'fechada', message: '' }
+  /** O último recado sobre os gestos, para só mandar o que mudou. O programa começa com a câmera fechada. */
+  private sensed = JSON.stringify({ type: 'gestos', camera: false, valem: [] })
+  private trying: ReturnType<typeof setTimeout> | null = null
   private readonly off: (() => void)[]
 
   constructor(private readonly d: CompanionDeps) {
@@ -166,14 +203,15 @@ export class Companion {
   }
 
   status(): CompanionStatus {
-    return { hotkeyOk: this.hotkeyOk, startsWithWindows: this.startsWithWindows, listening: this.waiting, microphone: this.microphoneError }
+    return { hotkeyOk: this.hotkeyOk, startsWithWindows: this.startsWithWindows, listening: this.waiting, microphone: this.microphoneError, camera: this.camera }
   }
 
   /** Os ajustes mudaram, ou a voz foi instalada. */
   refresh() {
     if (this.closed) return
-    const { assistantName, companion } = this.d.repo().getSettings()
-    this.d.send({ type: 'config', nome: assistantName, vozInstalada: this.hears(), atenderPeloNome: companion.answerByName, atalho: companion.hotkey })
+    const { assistantName, companion, gestures } = this.d.repo().getSettings()
+    this.d.send({ type: 'config', nome: assistantName, vozInstalada: this.hears(), atenderPeloNome: companion.answerByName, atalho: companion.hotkey, verGestos: gestures.on })
+    this.sense()
     if (!this.call) void this.awaitName()
   }
 
@@ -192,6 +230,7 @@ export class Companion {
     for (const off of this.off) off()
     if (this.retry) clearTimeout(this.retry)
     if (this.drawing) clearTimeout(this.drawing)
+    if (this.trying) clearTimeout(this.trying)
     this.bell?.stop()
     this.d.voice.keepListening(false)
     const call = this.call
@@ -208,6 +247,7 @@ export class Companion {
         this.portable = message.portatil === true
         this.refresh()
         this.bell ??= this.ringBell()
+        this.sense()
         break
       case 'lembrete':
         this.bell?.answer(message.id, message.fazer)
@@ -216,7 +256,7 @@ export class Companion {
         this.onSummon()
         break
       case 'texto':
-        if (!this.call) this.open('texto')
+        if (!this.call) void this.open('texto')
         this.silent = true
         this.call?.typed(message.texto.trim())
         break
@@ -235,10 +275,17 @@ export class Companion {
         break
       case 'opcao': {
         const repo = this.d.repo()
-        repo.updateSettings({ companion: { ...repo.getSettings().companion, answerByName: message.on } })
+        const { companion, gestures } = repo.getSettings()
+        repo.updateSettings(message.nome === 'verGestos' ? { gestures: { ...gestures, on: message.on } } : { companion: { ...companion, answerByName: message.on } })
         this.refresh()
         break
       }
+      case 'gesto':
+        void this.onGesture(message.gesto, message.vale).catch((error: unknown) => this.d.log('falha ao atender um gesto', error))
+        break
+      case 'camera':
+        this.camera = { state: message.estado, message: message.mensagem }
+        break
       case 'atalho':
         this.hotkeyOk = message.ok
         break
@@ -249,11 +296,12 @@ export class Companion {
         // Com a tela bloqueada, quem está falando pode não ser o dono: ninguém é atendido.
         this.locked = message.bloqueada
         this.bell?.update()
+        this.sense()
         if (this.locked) void this.close()
         else this.refresh()
         break
     }
-    if (message.type === 'opcao' || message.type === 'atalho' || message.type === 'inicio' || message.type === 'microfone') this.d.events.emit({ type: 'status' })
+    if (['opcao', 'atalho', 'inicio', 'microfone', 'camera'].includes(message.type)) this.d.events.emit({ type: 'status' })
   }
 
   onAudio(bytes: Uint8Array) {
@@ -280,7 +328,10 @@ export class Companion {
         events.emit({ type: 'go', path })
         send({ type: 'abrir', caminho: path })
       },
-      send,
+      send: (message) => {
+        send(message)
+        this.sense()
+      },
       sendAudio,
       log,
     })
@@ -288,7 +339,7 @@ export class Companion {
 
   /** O atalho de novo: no meio da resposta, corta e ouve; parado, fecha. */
   private onSummon() {
-    if (!this.call) this.open('chamado')
+    if (!this.call) void this.open('chamado')
     else if (this.call.busy) this.call.interrupt()
     else void this.close()
   }
@@ -306,7 +357,8 @@ export class Companion {
     return this.d.voice.missing().length === 0
   }
 
-  private open(by: 'chamado' | 'nome' | 'texto') {
+  /** Termina quando ele já está ouvindo. */
+  private async open(by: 'chamado' | 'nome' | 'texto' | 'gesto') {
     const { engine, repo, events, confirmations, voice, log } = this.d
     if (this.locked) return
     if (this.d.busy()) {
@@ -337,7 +389,8 @@ export class Companion {
       this.useMicrophone('conversa')
       if (by === 'chamado') this.d.send({ type: 'som' })
     }
-    void call.start('maos-livres', { halfway: by === 'nome' })
+    this.sense()
+    await call.start('maos-livres', { halfway: by === 'nome' })
   }
 
   private async close() {
@@ -352,6 +405,7 @@ export class Companion {
     this.useMicrophone('fechado')
     this.d.send({ type: 'calar' })
     this.d.send({ type: 'cartao', estado: 'oculto' })
+    this.sense()
     await call.end()
     this.bell?.update()
     if (!this.call) await this.awaitName()
@@ -377,6 +431,7 @@ export class Companion {
         break
       case 'estado':
         this.state = message.estado
+        this.sense()
         // Chamado pelo nome: o microfone que tira o eco só entra quando a pessoa termina a frase.
         if (this.hears() && message.estado !== 'escutando' && message.estado !== 'preparando' && message.estado !== 'erro') this.useMicrophone('conversa')
         break
@@ -455,10 +510,109 @@ export class Companion {
   }
 
   private onQuestion(request: ConfirmRequest, open: boolean) {
+    this.sense()
     if (!this.call || request.sessionId !== this.call.sessionId) return
     if (open) this.question = request
     else if (this.question?.id === request.id) this.question = null
     this.draw()
+  }
+
+  // Os gestos
+
+  /** Conta ao programa o que mudou: a câmera aberta ou não, e o que cada gesto vale agora. */
+  sense() {
+    if (this.closed) return
+    const scene = this.scene()
+    const message = { type: 'gestos' as const, camera: cameraWanted(scene), valem: toSigns(meanings(scene)) }
+    const text = JSON.stringify(message)
+    if (text === this.sensed) return
+    this.sensed = text
+    this.d.send(message)
+  }
+
+  /** Em Ajustes, a pessoa quer ver se ele entende os gestos dela. Nenhum faz nada enquanto isso. */
+  tryGestures(on: boolean) {
+    if (this.trying) clearTimeout(this.trying)
+    this.trying = on ? setTimeout(() => this.tryGestures(false), TRY_MS) : null
+    this.sense()
+  }
+
+  /** Enquanto ele olha a mão da pessoa, ou o que ela segura, nenhum gesto vale. */
+  async still<T>(run: () => Promise<T>): Promise<T> {
+    this.staring++
+    this.sense()
+    try {
+      return await run()
+    } finally {
+      this.staring--
+      this.sense()
+    }
+  }
+
+  private scene(): Scene {
+    const { repo, confirmations, windowCall, handsOn } = this.d
+    const { gestures, assistantName } = repo().getSettings()
+    const call = this.call ?? windowCall()
+    return {
+      gestures,
+      assistantName,
+      hands: handsOn(),
+      locked: this.locked,
+      trying: this.trying !== null,
+      staring: this.staring > 0,
+      questions: confirmations.list(),
+      notice: this.bell?.notice ?? null,
+      talk: call && { state: call.phase, asked: call.asked, inWindow: call !== this.call },
+    }
+  }
+
+  private async onGesture(gesture: GestureName, key: string) {
+    // Entre a câmera ver e o recado chegar, a situação pode ter mudado: aí ele já não vale.
+    const act = actOf(meanings(this.scene()), gesture, key)
+    if (!act) return
+    const { events, confirmations, windowCall, quietly, repo, send } = this.d
+    switch (act.do) {
+      case 'experimentar':
+        events.emit({ type: 'gesture', gesture })
+        break
+      case 'chamar':
+        void this.open('chamado')
+        break
+      case 'fechar':
+        void this.close()
+        break
+      case 'calar':
+        ;(this.call ?? windowCall())?.interrupt()
+        break
+      case 'dizer':
+        ;(this.call ?? windowCall())?.signed(act.text)
+        break
+      case 'responder':
+        confirmations.answer(act.id, act.yes, 'gesto')
+        break
+      case 'lembrete':
+        this.bell?.answer(act.id, act.what)
+        break
+      case 'agir':
+      case 'pedir': {
+        const order = act.do === 'agir' ? act.step : act.text
+        const done = await quietly(order, repo().quickSession().id)
+        if (done !== null) send({ type: 'gesto-fez', texto: done.replace(/\.$/, '') })
+        else if (act.do === 'pedir' && !this.call) await this.ask(act.text)
+        break
+      }
+    }
+  }
+
+  /** O pedido de um gesto que precisa de resposta: vira uma conversa, como se a pessoa tivesse falado. */
+  private async ask(text: string) {
+    const opened = this.open('gesto')
+    const { call } = this
+    if (!call) return
+    this.newRequest(text)
+    this.draw()
+    await opened
+    if (this.call === call) call.signed(text)
   }
 
   // O cartão
@@ -504,7 +658,7 @@ export class Companion {
     const text = this.card.texto.trim()
     const spoken = text.endsWith('?') ? QUIET_S.pergunta : QUIET_S.resposta
     // Por escrito, dá tempo de ler com calma.
-    return this.silent ? Math.min(60, spoken + Math.round(text.split(/\s+/).length * 0.4)) : spoken
+    return this.silent || !this.hears() ? Math.min(60, spoken + Math.round(text.split(/\s+/).length * 0.4)) : spoken
   }
 
   // O microfone e o nome
@@ -548,7 +702,7 @@ export class Companion {
     if (this.closed) return
     if (event.ev === 'chamou' && this.waiting && !this.call) {
       this.failures = 0
-      this.open('nome')
+      void this.open('nome')
     } else if (event.ev === 'descartado' && event.motivo === 'nome' && this.call) {
       // Disse só o nome: agora sim, um toque para a pessoa falar.
       this.d.send({ type: 'som' })

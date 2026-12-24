@@ -62,6 +62,7 @@ static class Hands {
       case "teclas": Desk.NotMe(Native.GetForegroundWindow()); Keys.Press(Json.Text(r, "teclas")); return null;
       case "tela": return Screenshot(Json.Text(r, "arquivo"));
       case "foto": return Camera.Photo(Json.Int(r, "lado", 1280), Json.Int(r, "menor", 512));
+      case "gesto": return GestureGlance.See();
       case "texto-da-imagem": return Camera.ReadText(Json.Text(r, "imagem"));
       case "ler-janela": return Screen.Read((IntPtr)(long)(Json.Number(r, "janela") ?? 0), Json.Int(r, "max", 160));
       case "clicar": return Screen.Click(Json.Int(r, "elemento", -1));

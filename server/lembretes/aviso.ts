@@ -110,6 +110,8 @@ function card(r: Reminder, waiting: number, now: Date): Notice {
 export class Bell {
   private readonly off: (() => void)[]
   private readonly timer: ReturnType<typeof setInterval>
+  /** O que está no cartão agora. */
+  notice: Notice | null = null
   private shown = ''
   private marked = ''
   /** O que cada aviso já tocou e falou. A chave leva a hora em que tocou: o que se repete começa de novo. */
@@ -188,6 +190,7 @@ export class Bell {
       notice = card(current, waiting.length - 1, now)
       if (current.kind !== 'lembrete' && stillRings(current, now) && !busy()) notice.toca = current.kind
     }
+    this.notice = notice
     this.show(notice ? { type: 'lembrete', ...notice } : { type: 'lembrete', id: '' })
     if (current && notice && !busy()) this.sound(current, now, locked())
     this.tellMarked()

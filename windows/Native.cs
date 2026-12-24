@@ -49,6 +49,29 @@ static class Native {
     CloseDesktop(desktop);
     return false;
   }
+
+  // A tela apagou ou acendeu
+
+  const int PowerMessage = 0x0218, PowerSetting = 0x8013;
+  static readonly Guid DisplayState = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47");
+
+  [DllImport("user32.dll")]
+  static extern IntPtr RegisterPowerSettingNotification(IntPtr window, ref Guid setting, int flags);
+
+  /// <summary>Pede que o Windows avise esta janela quando a tela apagar ou acender. O primeiro aviso vem logo, com o estado de agora.</summary>
+  public static void WatchDisplay(IntPtr window) {
+    var setting = DisplayState;
+    RegisterPowerSettingNotification(window, ref setting, 0);
+  }
+
+  /// <summary>Se o recado é sobre a tela, diz se ela está apagada.</summary>
+  public static bool? DisplayOff(int message, IntPtr wide, IntPtr extra) {
+    if (message != PowerMessage || wide.ToInt32() != PowerSetting || extra == IntPtr.Zero) return null;
+    // Um identificador, o tamanho e o valor: 0 apagada, 1 acesa, 2 com menos brilho.
+    if ((Guid)Marshal.PtrToStructure(extra, typeof(Guid)) != DisplayState) return null;
+    return Marshal.ReadInt32(extra, 20) == 0;
+  }
+
   [DllImport("kernel32.dll")]
   static extern uint SetThreadExecutionState(uint state);
 

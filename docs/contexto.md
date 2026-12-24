@@ -33,7 +33,8 @@ Nas palavras do usuário, resumidas sem perder nada:
 | Acesso ao computador | Livre para abrir, procurar, ler, criar e organizar; apagar, substituir, enviar e rodar comando esperam um sim. Em Ajustes há também "Com cuidado" e "Desligado" | Pedido do usuário. O sim protege do modelo pequeno, que erra, e de ordem escondida em texto lido |
 | IA de fora | Opcional, com a chave do usuário. A local é o padrão, e a tela mostra quando a conversa sai do computador | Pedido do usuário. O notebook só roda modelo fraco |
 | Atender pelo nome | Vem desligado; o usuário ligou no notebook em 24/12/2026. O nome é procurado pelo som, neste computador, sem transcrever o resto | Microfone aberto o tempo todo é decisão dele |
-| Câmera | Sob pedido: abre, tira uma foto e fecha. Se a ideia de olhar for do modelo, ele pergunta antes. Sem vídeo contínuo | Privacidade, e o tempo: neste notebook, ler uma foto leva uns 7 s |
+| Câmera | Sob pedido: abre, tira uma foto e fecha. Se a ideia de olhar for do modelo, ele pergunta antes. Nenhum vídeo vai para o modelo | Privacidade, e o tempo: neste notebook, ler uma foto leva uns 7 s |
+| Gestos | Câmera aberta o tempo todo, escolha do usuário em 24/12/2026, entre isso e "só quando ele está comigo". Numa instalação nova, vêm desligados. Quem reconhece são modelos pequenos dentro do programa do relógio, e a imagem não sai da memória dele | O usuário quer chamar acenando e mexer na música de longe, e sabe do custo: a luz da câmera fica acesa, gasta mais bateria e um gesto sem querer pode disparar algo |
 | Modelo do notebook | `qwen3.5:2b`, um só para conversar e enxergar | Dois modelos não cabem na memória ao mesmo tempo, e trocar de um para o outro custaria segundos a cada foto |
 | Lembretes | Ficam só no JARVIS e avisam neste computador. A data é lida por código, e só a ferramenta diz "Anotado" | O modelo pequeno dizia que tinha marcado sem marcar, e erra conta de calendário |
 | Dados | `data/` dentro da pasta do projeto, fora do git | Privado, fácil de copiar e de fazer backup |
@@ -109,11 +110,19 @@ Nas palavras do usuário, resumidas sem perder nada:
 - **Um lembrete esquecido calava os seguintes**, porque o cartão dele ficava na frente. Agora o mais novo passa à frente.
 - **Janela de outro programa por cima.** O bichinho do aplicativo do ChatGPT fica sempre no alto e cobria o cartão. O cartão volta para cima em 0,5 s.
 
+**Também em 24/12/2026 entraram os gestos pela câmera.** Como funcionam está em `docs/desenho.md` §6. O que apareceu na construção:
+
+- **Um modelo só não basta.** Sozinho, o classificador errou o gesto em 17 de 252 fotos, e os pontos da mão, em 6. Exigindo que os dois concordem, sobrou 1. O localizador de palma do MediaPipe foi testado e ficou de fora.
+- **O motor de IA do Windows lê os modelos sem instalar nada,** até pelo compilador antigo de C# que já vem nele. Os três modelos vão no repositório (`windows/gestos/`), com a licença.
+- **O fim do aceno parecia mão aberta**, e mandava parar. Depois de um aceno, a mão parada só vale 1 s mais tarde.
+- **"Que gesto é esse?" ia para o modelo que olha fotos**, que leva 15 s e não conhece gestos. Agora sai por regra, em 2 a 3 s.
+- **Um teste mexeu no volume do computador do usuário:** o joinha de mentira passou pelas mãos de teste até o Windows e subiu de 56% para 100%. Foi devolvido, e as mãos de teste agora respondem volume e brilho sem tocar em nada.
+
 Os comandos estão no `README.md` e no `CLAUDE.md`.
 
 Verificado no notebook, com o `qwen3:1.7b` e, desde 24/12/2026, com o `qwen3.5:2b`:
 
-- 529 testes passando (`bun test`), além da checagem de tipos e do lint. Os 4 de `test/ouvir.test.ts` usam o Python da voz e ficam de fora sem ela. Cobrem:
+- 567 testes passando (`bun test`), além da checagem de tipos e do lint. Os 4 de `test/ouvir.test.ts` usam o Python da voz e ficam de fora sem ela. Cobrem:
   - a segurança: Host, Origin, JSON, CSP, id fora de formato e caminho para fora da pasta;
   - a fusão do dossiê: o que a pessoa fixou, editou ou apagou não volta;
   - a janela de contexto, a tabela de placas e a leitura do `nvidia-smi`;
@@ -128,6 +137,7 @@ Verificado no notebook, com o `qwen3:1.7b` e, desde 24/12/2026, com o `qwen3.5:2
   - os áudios: envio, limites, formato recusado, corrigir o texto sem perder o som, áudio sem fala, cópia de segurança, e uma conversa que não disputa o modelo com a resposta de outra;
   - a câmera: quando uma frase pede para olhar, a foto conferida no servidor, o texto impresso, o remédio, a pergunta sobre a foto e a ideia, a pergunta antes de olhar por conta própria, a tela bloqueada e o que fica fora do dossiê;
   - os lembretes: a leitura de datas e horas ditas em português, os pedidos, as correções, o que se repete, a ordem dos avisos, o que é dito em voz alta, as rotas e a frase que diz que marcou sem ter marcado;
+  - os gestos: o que cada um vale em cada situação, o gesto atrasado que não vale, o joinha que não responde a comando, a tela bloqueada, os combinados e as frases sobre gestos;
   - o que foi ouvido: som em que o detector não acha fala ainda vai para o reconhecimento, e a limpeza do texto não apaga números falados.
 - Percorrido no navegador:
   - primeiro uso;
@@ -189,6 +199,13 @@ Verificado no notebook, com o `qwen3:1.7b` e, desde 24/12/2026, com o `qwen3.5:2
   - **Dois avisos seguidos:** o novo passou à frente, o clique dado no instante da troca não valeu, e o primeiro voltou depois. Três atrasados viraram um cartão, e "Ver lembretes" abriu a janela em 1,6 s.
   - **Com o `qwen3.5:2b`:** o que sai por regra leva até 0,1 s. O que precisa do modelo, de 4 a 12 s ("cuida pra eu molhar as plantas toda segunda e quinta às 7 da manhã" foi marcado certo).
   - **No navegador:** a tela Lembretes, com dois pedidos numa frase só, mostrou os dois antes de marcar.
+- Os gestos, em 24/12/2026, com o programa do relógio de verdade num JARVIS de teste:
+  - **Acerto:** em 252 fotos do HaGRID, 187 certas, 1 errada e as outras sem resposta, 31 delas com a mão pequena demais na imagem. Em 25 fotos de mãos fazendo outra coisa, 1 gesto falso.
+  - **Tempo, com fotos no lugar da câmera:** os 12 gestos parados valem de 0,9 a 1,8 s depois de aparecer; o aceno, de 1,5 a 4,8 s. Com o `qwen3.5:2b` respondendo ao mesmo tempo, 12 de 12, de 1,0 a 1,5 s. Com o computador compilando e abrindo outra câmera, 3 de 13 não saíram em 2,6 s.
+  - **O caminho inteiro:** sim, não e parar numa pergunta, lembrete dado por feito, música pausada e volume mudado, gesto combinado, e o cartão aberto e fechado só com a mão.
+  - **Câmera de verdade:** abre em 1,0 a 1,6 s e custa de 9% a 12% de um núcleo (menos de 1% do computador) e 140 MB. Outro programa pediu a câmera e tirou a foto dele em 2,6 s; o JARVIS saiu da frente e voltou 3,5 s depois. Nenhum gesto falso em 10 minutos, sem saber se havia alguém na frente.
+  - **"Que gesto é esse?":** de 2 a 3 s; sem mão nenhuma, 4,5 a 5,3 s. O aceno saiu em 9 de 12; nos outros, ele disse "mão aberta" ou que não viu.
+  - **Contar dedos:** 179 de 179 quando o gesto é conhecido; 23 de 40 quando não é, e aí ele diz que não tem certeza.
 - **A câmera, no navegador:** abrir a câmera na conversa, no projeto e na ligação, anexar foto, gravar áudio com a câmera aberta e, com um download simulado, baixar em Ajustes o modelo que enxerga. A câmera fecha quando a ligação termina.
 - A aba de rede mostrou só requisições para 127.0.0.1.
 - Sem internet: com a saída para a rede fechada para o servidor e para a voz, funcionaram a conversa por texto, a voz e uma ligação inteira. O servidor, a voz e o Ollama não abriram conexão para fora.
@@ -203,6 +220,7 @@ Não verificado no notebook:
 - O sempre ligado: uma pergunta falada logo depois do atalho, no programa de verdade. O atalho abriu o chamado, mas a resposta não chegou em 18 s, com 16% de bateria, o Windows economizando energia e 0,9 GB livre; o mesmo caminho respondeu quando foi testado sem o programa. Falta repetir na tomada.
 - O sempre ligado: a tarefa do Agendador num login de verdade (chamada à mão, o JARVIS subiu em 11,9 s), o nome dito pela voz do usuário na sala dele, a tela bloqueada fechando o microfone (só testado no servidor), a captura de tela e o desligar do computador.
 - Os lembretes: pedir com a voz do usuário, a tela bloqueada, o computador suspenso na hora do aviso e o alarme em volume alto. Que a tampa fechada suspende é o padrão do Windows, não foi testado.
+- Os gestos com a mão do usuário, na luz da casa dele. As fotos de teste são de outras pessoas, e a câmera de verdade só foi testada sem ninguém fazendo gesto. Também falta saber quantos gestos falsos aparecem num dia inteiro, quanto gasta de bateria e se a câmera fecha com a tela bloqueada ou apagada de verdade (o aviso do Windows chega; bloquear não foi testado).
 - Se ele acerta o que o usuário mostrar com um objeto de verdade na mão, na luz da casa dele.
 - Conversar com uma IA de fora usando uma chave de verdade. Só o usuário tem as chaves.
 - O PDF do documento usa a impressão do navegador. O estilo de impressão existe, mas a janela de impressão não foi aberta no teste.
@@ -239,6 +257,9 @@ Limites conhecidos:
 - O nome de programa é reconhecido por texto e por som. "O seu tifi" foi posto à mão; outros nomes difíceis podem precisar disso em `server/desktop/programas.ts`.
 - Lembrete só avisa com o computador ligado, e só neste computador. A exportação de conversas não leva os lembretes; a cópia de segurança leva.
 - A ficha do lembrete depende do modelo pequeno: ele às vezes encurta o assunto ("remédio" em vez de "tomar o remédio") e trocou "já resolvi" por "cancela" num teste. Por isso, cancelar algo que se repete pede confirmação quando quem entendeu foi ele.
+- Os gestos pedem luz e a mão inteira à vista, de frente. Com pouca luz a câmera entrega menos imagens por segundo, e o aceno é o primeiro a falhar: numa luz fraca, 9 de 15; numa média, 14 de 15.
+- Depois de acenar por uns 2 s e deixar a mão aberta parada, 3 de 15 vezes ele entendeu "mão aberta" em vez do aceno.
+- Os gestos que servem de sim, não, parar e chamar não mudam de sentido. Combinados são só os sete livres, um pedido em cada.
 - O banco está na versão 6: a 2 guarda se cada mensagem veio por texto ou por voz; a 3 trouxe os projetos e os áudios; a 4, os pedidos rápidos e as ações feitas em cada resposta; a 5, as fotos; a 6, os lembretes. A migração é automática e faz backup antes.
 
 ## 5. Na máquina nova: adaptar, não reescrever
@@ -263,6 +284,7 @@ Limites conhecidos:
    - a espera pela primeira palavra logo depois de o dossiê ser atualizado, numa conversa longa. Se incomodar, a saída é a extração continuar a mesma conversa, para o Ollama reaproveitar a leitura, com o dossiê no fim do prompt e não no começo;
    - se o modelo grande ainda devolve a sua fala. Com ele vale a regra leve do `server/jarvis/eco.ts`; se for preciso, o limite está em `SMALL_MODEL_BILLIONS`;
    - o modo Automático: com o modelo respondendo a 17 palavras por segundo ou mais, ele passa a pensar sozinho nas perguntas difíceis do texto; na ligação, a partir de 42. Os limites estão em `server/jarvis/ritmo.ts`.
+   - os gestos, se a máquina tiver câmera: em Ajustes > Gestos > Experimentar, com a luz de lá. Eles vêm desligados, e a escolha não vai pelo git;
    - o chamado pelo nome, com a voz do usuário, e as ações pedidas de um jeito que a regra não entende: é aí que o modelo grande deve fazer diferença.
    Se nenhuma voz convencer, é aqui que vale testar a variante `portuguese_24l`, o Qwen3-TTS e o Chatterbox pt-BR.
 9. Depois vem a fase 3 (fontes).

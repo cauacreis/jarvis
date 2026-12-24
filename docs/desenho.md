@@ -163,6 +163,16 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - **O computador precisa estar ligado.** Com um alarme ou timer nas próximas 12 horas, o programa não deixa o Windows suspender por falta de uso. Tampa fechada ou computador desligado ele não resolve: o aviso aparece na volta.
 - Os lembretes ficam só no JARVIS. Agenda e celular, não.
 
+**Gestos pela câmera** (24/12/2026, pedido do dono)
+
+- **A mão responde no lugar da voz.** Joinha é sim, polegar para baixo é não, mão aberta ou dedo nos lábios faz ele parar, acenar ou o telefone com a mão chama. Com música tocando, a mão aberta pausa e continua, e o joinha e o polegar para baixo mexem no volume. Paz e amor, ok, rock, punho fechado, um, três e quatro dedos fazem o que a pessoa combinar.
+- **O mesmo gesto muda de sentido com a situação** (`server/desktop/gestos.ts`), nesta ordem: uma pergunta esperando resposta, um alarme tocando, ele falando ou pensando, a pergunta que ele acabou de fazer, um lembrete na tela, a conversa aberta e, por último, nada acontecendo. O servidor manda ao programa a lista do que vale agora e confere de novo quando o gesto chega: um que ficou velho não faz nada.
+- **Nada vale sem querer.** Quem coça o rosto passa por vários gestos. Por isso ele só vale com a mão parada, segurado por meio segundo (parar), 0,8 s (o comum), 1 s (os combinados) ou 1,5 s (dizer sim ao que não tem volta), e precisa ser desfeito antes de valer outra vez. Enquanto a pessoa segura, um aviso no canto mostra a mão vista, o que vai acontecer e quanto falta.
+- **Dizer sim com o joinha vale o mesmo que falar.** Comando continua só com clique. Com duas perguntas na tela, nenhum gesto responde.
+- **Quem reconhece** são três modelos pequenos (5,7 MB), rodados pelo motor de IA que já vem no Windows, dentro do programa do relógio e só no processador. Um acha a mão, outro diz o gesto e o terceiro acha 21 pontos dela. O gesto só conta quando os pontos e o classificador concordam: eles erram em lugares diferentes. O modelo de linguagem não participa, porque levaria uns 15 s por foto.
+- **A câmera:** vem desligada para isso. Ligada, fica aberta o tempo todo (a escolha do dono) ou só quando algum gesto pode valer: uma conversa por voz, uma pergunta ou um lembrete. Fecha com a tela bloqueada ou apagada, e sai da frente quando outro programa abre a câmera. O celular ligado como câmera do Windows não é usado para isso.
+- **Fala-se dos gestos também** (`falar-de-gestos.ts`), sempre por regra: "que gesto é esse?" e "quantos dedos?" abrem a câmera por um instante e respondem; "quando eu fizer paz e amor, abre o Spotify" combina; "desliga a câmera" desliga. Enquanto ele olha a mão, ou tira uma foto, ela é o assunto, e nenhum gesto vale como ordem.
+
 **Fase 3: suas fontes (pastas, repositórios e Drive)**
 
 Ler um arquivo, uma pasta ou uma página quando você pede já funciona (acima). Falta o que é grande:
@@ -216,7 +226,7 @@ Regras visuais:
 - **Interface:** Vue 3 + Vite + Tailwind 4, sem renderização no servidor (é um app local).
 - **Banco:** SQLite embutido no Bun, em `data/jarvis.db` dentro da pasta do projeto, fora do git. Guarda também o som dos áudios e as fotos. Backup é um arquivo.
 - **Voz:** `voz/servico.py`, em Python com uv, processo filho do servidor. Os dois conversam pela entrada e saída padrão, em quadros de JSON e de áudio PCM. O navegador manda o microfone pelo WebSocket `/api/ligacao` e recebe a voz por ele.
-- **Programa do Windows:** `windows/*.cs`, em C# 5, sem nada a baixar. Faz o ícone, o atalho, o cartão, o microfone e o som, e fala com o servidor pelo WebSocket `/api/companheiro`. O mesmo exe com `--maos` é filho do servidor e executa as ações, abre a câmera e lê o texto impresso das fotos, por entrada e saída padrão.
+- **Programa do Windows:** `windows/*.cs`, em C# 5, sem nada a baixar. Faz o ícone, o atalho, o cartão, o microfone e o som, vê os gestos pela câmera e fala com o servidor pelo WebSocket `/api/companheiro`. O mesmo exe com `--maos` é filho do servidor e executa as ações, abre a câmera e lê o texto impresso das fotos, por entrada e saída padrão.
 - **IAs:** `server/llm/modelo.ts` é a interface comum; `ollama.ts` é a local e `fora.ts` são as de fora (a API da Anthropic e o formato da OpenAI).
 - **Qualidade:** testes do núcleo (método, janela de contexto, dossiê, segurança) com `bun test`, checagem de tipos e lint. Cada fluxo é testado no navegador antes de ser dado como pronto.
 
@@ -230,6 +240,7 @@ Segurança:
 - Chaves das IAs de fora: no Cofre de Credenciais do Windows, nunca em `data/`, na cópia de segurança, na exportação ou no registro. A tela só mostra os quatro últimos caracteres.
 - Ações: a lista é fechada (`server/desktop/catalogo.ts`), cada uma com o seu risco, e o caminho real do arquivo é conferido antes. O que foi feito fica escrito na conversa.
 - Câmera: só abre quando você pede, tira uma foto e fecha; nunca com a tela bloqueada. Se a ideia de olhar for do modelo, ele pergunta antes. A foto é redesenhada antes de ser guardada, e com isso o lugar e a data que o celular grava nela se perdem. Só sai do computador numa conversa que já usa uma IA de fora. Texto escrito numa foto não dá ordem: vale a mesma regra dos arquivos.
+- Gestos: só com a opção ligada por você. A imagem fica na memória do programa do relógio até a seguinte chegar e não vai para o disco, para o servidor nem para IA nenhuma: dali só sai o nome do gesto e, quando você pergunta, a conta dos dedos. A luz da câmera fica acesa o tempo todo em que ela está aberta.
 - Microfone sempre aberto: só com a opção ligada por você. O som é analisado aqui e descartado, sem gravar nem registrar.
 - Áudio: o servidor confere o tamanho, a duração e o formato, numa lista fechada, e nunca decodifica o arquivo. Quem abre é o navegador, dentro da proteção dele.
 - O conteúdo lido de arquivo, página, tela ou foto entra no prompt marcado como material de consulta, nunca como instrução.
@@ -241,3 +252,4 @@ Segurança:
 - Biblioteca do Ollama: [qwen3.8](https://ollama.com/library/qwen3.8), [gemma4](https://ollama.com/library/gemma4), [qwen4](https://ollama.com/library/qwen4)
 - Cartões oficiais: [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B), [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), [Gemma 4 31B](https://huggingface.co/google/gemma-4-31B-it), [Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it)
 - [Documentação da API do Ollama](https://docs.ollama.com/api)
+- Gestos: [dynamic_gestures](https://github.com/ai-forever/dynamic_gestures), [HaGRID](https://github.com/hukenovs/hagrid), [fotos de teste](https://huggingface.co/datasets/cj-mills/hagrid-sample-30k-384p), [MediaPipe Hands pelo OpenCV](https://huggingface.co/opencv/handpose_estimation_mediapipe), [versões do ONNX no Windows](https://learn.microsoft.com/windows/ai/windows-ml/onnx-versions)

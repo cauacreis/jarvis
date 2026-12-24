@@ -76,6 +76,9 @@ describe('chamado sem janela', () => {
       reminders,
       prepare: () => {},
       busy: () => busy,
+      windowCall: () => null,
+      handsOn: () => true,
+      quietly: () => Promise.resolve(null),
       send: (m) => sent.push(m),
       sendAudio: () => spoken++,
       log: () => {},
@@ -344,7 +347,7 @@ describe('chamado sem janela', () => {
   })
 
   test('recados malformados do programa são ignorados', () => {
-    const bad = ['', '[]', 'null', '{}', '{"type":"__proto__"}', '{"type":"constructor"}', '{"type":"chamar","por":"outro"}', '{"type":"texto","texto":" "}', '{"type":"texto","texto":7}', '{"type":"confirmar","id":"a","sim":"sim"}', '{"type":"opcao","nome":"hands","on":true}', '{"type":"tocou","id":1.5}', '{"type":"tela","bloqueada":1}']
+    const bad = ['', '[]', 'null', '{}', '{"type":"__proto__"}', '{"type":"constructor"}', '{"type":"chamar","por":"outro"}', '{"type":"texto","texto":" "}', '{"type":"texto","texto":7}', '{"type":"confirmar","id":"a","sim":"sim"}', '{"type":"opcao","nome":"hands","on":true}', '{"type":"tocou","id":1.5}', '{"type":"tela","bloqueada":1}', '{"type":"gesto","gesto":"figa","vale":""}', '{"type":"gesto","gesto":"mao"}', '{"type":"camera","estado":"gravando","mensagem":""}']
     for (const raw of bad) expect([raw, parseCompanionMessage(raw)]).toEqual([raw, null])
     expect(parseCompanionMessage(`{"type":"texto","texto":"${'a'.repeat(4001)}"}`)).toBeNull()
     expect(parseCompanionMessage('{"type":"confirmar","id":"a","sim":true}')).toEqual({ type: 'confirmar', id: 'a', sim: true })
@@ -377,7 +380,7 @@ describe('a conexão do programa', () => {
     socket.send(JSON.stringify({ type: 'inicio', on: false }))
     await waitFor(() => got.length > 0)
     expect(got[0]).toMatchObject({ type: 'config', nome: 'JARVIS', vozInstalada: false })
-    expect(await companion()).toEqual({ hotkeyOk: false, startsWithWindows: false, listening: false, microphone: null })
+    expect(await companion()).toEqual({ hotkeyOk: false, startsWithWindows: false, listening: false, microphone: null, camera: { state: 'fechada', message: '' } })
 
     await kit.json('PATCH', '/api/settings', { assistantName: 'Sexta', companion: { hotkey: 'ctrl+alt+k' } })
     await waitFor(() => got.length > 1)

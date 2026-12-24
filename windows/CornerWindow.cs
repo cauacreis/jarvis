@@ -19,6 +19,7 @@ abstract class CornerWindow : Window {
   protected static readonly FontFamily Sans = new FontFamily("Segoe UI Variable Text, Segoe UI"), Mono = new FontFamily("Cascadia Mono, Consolas");
   const double CardWidth = 400, Edge = 16, ShadowRoom = 28, Between = 12;
 
+  readonly double cardWidth;
   protected readonly Border frame;
   protected readonly Ellipse dot = Light(1), halo = Light(0.22);
   protected bool visible;
@@ -35,7 +36,8 @@ abstract class CornerWindow : Window {
   /// <summary>Apareceu, sumiu ou mudou de altura.</summary>
   public event Action Moved;
 
-  protected CornerWindow() {
+  protected CornerWindow(double width = CardWidth) {
+    cardWidth = width;
     WindowStyle = WindowStyle.None;
     AllowsTransparency = true;
     Background = Brushes.Transparent;
@@ -44,7 +46,7 @@ abstract class CornerWindow : Window {
     Topmost = true;
     ResizeMode = ResizeMode.NoResize;
     SizeToContent = SizeToContent.Height;
-    Width = CardWidth + ShadowRoom * 2;
+    Width = width + ShadowRoom * 2;
     Title = "JARVIS";
     FontFamily = Sans;
     UseLayoutRounding = true;
@@ -131,7 +133,7 @@ abstract class CornerWindow : Window {
   /// <summary>No canto de baixo, à direita, acima da barra de tarefas.</summary>
   public void Place() {
     var area = SystemParameters.WorkArea;
-    Left = area.Right - CardWidth - Edge - ShadowRoom;
+    Left = area.Right - cardWidth - Edge - ShadowRoom;
     Top = area.Bottom - ActualHeight - Edge + ShadowRoom - Below();
   }
 

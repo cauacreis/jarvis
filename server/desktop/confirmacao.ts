@@ -1,5 +1,5 @@
 // O sim da pessoa. O que não tem volta fica parado aqui até ela responder, em qualquer
-// janela aberta, no cartão da bandeja ou por voz. Sem resposta, vale não.
+// janela aberta, no cartão da bandeja, por voz ou com um gesto. Sem resposta, vale não.
 
 import type { ConfirmRequest } from '../../shared/types'
 import type { EventBus } from '../events'
@@ -54,9 +54,9 @@ export class Confirmations {
   }
 
   /** Devolve se a resposta valeu: a pergunta pode ter vencido, ou exigir um clique. */
-  answer(id: string, yes: boolean, by: 'clique' | 'voz'): boolean {
+  answer(id: string, yes: boolean, by: 'clique' | 'voz' | 'gesto'): boolean {
     const entry = this.pending.get(id)
-    if (!entry || (yes && by === 'voz' && entry.request.click)) return false
+    if (!entry || (yes && by !== 'clique' && entry.request.click)) return false
     entry.settle(yes)
     return true
   }

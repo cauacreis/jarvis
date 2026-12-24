@@ -1,6 +1,6 @@
 # Plano: sempre ligado, com IA de fora e mãos no computador
 
-**Construído em 23/12/2026.** A câmera entrou no dia seguinte. O resultado está em [desenho.md](desenho.md) §6, e o que foi e o que não foi verificado, em [contexto.md](contexto.md) §4.
+**Construído em 23/12/2026.** A câmera, os lembretes e os gestos entraram no dia seguinte. O resultado está em [desenho.md](desenho.md) §6, e o que foi e o que não foi verificado, em [contexto.md](contexto.md) §4.
 
 Pedido do dono em 23/12/2026: "que ele inicia ao ligar sozinho, funcione em background o tempo todo, que dê pra conectar a API de qualquer ia famosa nele, (...) p eu n precisar abrir ele e só chamar ele q ele faz oq eu precisar e mandar, precisamos q ele tenha liberdade pelo desktop e tudo mais".
 
@@ -16,7 +16,7 @@ Pedido do dono em 23/12/2026: "que ele inicia ao ligar sozinho, funcione em back
 
 | Peça | Onde | O que faz |
 |---|---|---|
-| Programa do Windows | `windows/*.cs` → `programa/JARVIS.exe` | Ícone na bandeja, atalho de teclado, cartão na tela, microfone e som sem navegador, liga e vigia o servidor. Compilado na instalação pelo compilador C# que vem no Windows: nada a baixar |
+| Programa do Windows | `windows/*.cs` → `programa/JARVIS.exe` | Ícone na bandeja, atalho de teclado, cartão na tela, microfone e som sem navegador, liga e vigia o servidor, vê os gestos pela câmera. Compilado na instalação pelo compilador C# que vem no Windows: nada a baixar |
 | Mãos e olhos | o mesmo exe com `--maos`, filho do servidor, por entrada e saída padrão | Abre programas, janelas, volume, teclado, elementos da tela, Lixeira; tira a foto da câmera e lê o texto impresso nela |
 | Ações | `server/desktop/` | Catálogo, risco, confirmação, registro do que foi feito |
 | IAs de fora | `server/llm/` | Um cliente para Ollama, um para a API da Anthropic e um para as compatíveis com a da OpenAI |

@@ -10,6 +10,7 @@ import type { Reminders } from '../lembretes/lembretes'
 import { Outside } from '../llm/fora'
 import { FILE_KINDS, Files, placeNamed, RUNS, type FileKind, type Found } from './arquivos'
 import { runCommand } from './comando'
+import { GESTURE_TOOL, type GestureDesk, type Looked } from './falar-de-gestos'
 import { Refusal, type Hands } from './maos'
 import { type Program, Programs, SEARCH_PLACES, searchAddress, siteAddress, siteNamed, type SearchPlace } from './programas'
 import { keyCombo } from './teclas'
@@ -70,9 +71,11 @@ export interface Memory {
   screen: { title: string; program: string; elements: Element[] } | null
   /** Os últimos arquivos encontrados: "abre o primeiro". */
   found: string[]
+  /** O que ele acabou de responder sobre a mão da pessoa: "e agora?". */
+  looked: Looked
   reminder: ReminderMemory
 }
-export const newMemory = (): Memory => ({ screen: null, found: [], reminder: newReminderMemory() })
+export const newMemory = (): Memory => ({ screen: null, found: [], looked: null, reminder: newReminderMemory() })
 
 export interface Context {
   hands: Hands
@@ -82,6 +85,7 @@ export interface Context {
   /** Quantas letras de um resultado cabem na conversa com o modelo. */
   maxChars: number
   camera: Camera
+  gestures: GestureDesk
   reminders: Reminders
   /** A conversa de onde veio o pedido. */
   about(): About
@@ -95,6 +99,8 @@ export interface Context {
 export interface Camera {
   /** A pessoa deixa, em Ajustes, ou está com a câmera aberta na ligação. */
   readonly on: boolean
+  /** Ela está aberta na ligação da janela, que foi a pessoa quem abriu. */
+  readonly live: boolean
   /** O modelo que vai olhar a foto, se algum enxerga. */
   eyes(): Promise<string | null>
   /** Tira a foto, guarda e devolve o id dela. */
@@ -992,6 +998,7 @@ export const TOOLS = {
     label: () => '',
     plan: async (a) => ({ title: '', risk: 'leitura', run: async () => ({ say: { tchau: 'Até mais.', dispensa: 'Tudo bem.' }[str(a, 'qual')] ?? 'De nada.' }) }),
   },
+  gestos: GESTURE_TOOL,
   // "Abre o primeiro", depois de uma procura.
   abrir_achado: {
     description: '',
@@ -1008,6 +1015,6 @@ export const TOOLS = {
 export type ToolName = keyof typeof TOOLS
 export const isTool = (name: string): name is ToolName => Object.hasOwn(TOOLS, name)
 /** Estas não dependem do Windows nem são oferecidas ao modelo. */
-export const RULE_ONLY: readonly ToolName[] = ['hora', 'ainda_nao', 'cortesia', 'abrir_achado']
+export const RULE_ONLY: readonly ToolName[] = ['hora', 'ainda_nao', 'cortesia', 'gestos', 'abrir_achado']
 /** Nada disto mexe no Windows: funciona com as ações no computador desligadas. */
 export const REMINDERS: readonly string[] = Object.keys(REMINDER_TOOLS)

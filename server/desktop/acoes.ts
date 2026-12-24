@@ -11,6 +11,7 @@ import { type About, fits, isMarked, isTiming } from '../lembretes/ferramentas'
 import type { Reminders } from '../lembretes/lembretes'
 import { AT_REST, reminderSteps } from '../lembretes/pedido'
 import type { Confirmations } from './confirmacao'
+import { aboutGestures, type GestureDesk } from './falar-de-gestos'
 import { Refusal, type Hands } from './maos'
 import { parseOrders, type OrderOptions, type Step } from './ordens'
 import { Programs } from './programas'
@@ -23,9 +24,13 @@ export interface ActionsDeps {
   fixed: string[]
   confirmations: Confirmations
   settings: () => Settings
-  camera: Omit<Camera, 'on'> & {
+  camera: Omit<Camera, 'on' | 'live'> & {
     /** A pessoa está com a câmera aberta na ligação, vendo o que ela mostra. */
     live(): boolean
+  }
+  gestures: Pick<GestureDesk, 'change' | 'still'> & {
+    /** O programa que vê os gestos está aberto. */
+    watched(): boolean
   }
   reminders: Reminders
   about: (sessionId: string) => About
@@ -67,10 +72,12 @@ export interface Orders {
 
 /** Depois disto, mexer em mais arquivos na mesma resposta pede um sim. */
 const MANY_CHANGES = 5
+/** Um pedido feito por gesto que demora mais que isto deu errado. */
+const QUIET_MS = 20_000
 /** Conversas de que ele lembra a tela lida e os arquivos achados. */
 const MEMORIES = 20
 /** O que não mexe no computador, e por isso não depende da chave geral das ações. */
-const APART = new Set(['hora', 'ainda_nao', 'cortesia', 'olhar_camera', ...REMINDERS])
+const APART = new Set(['hora', 'ainda_nao', 'cortesia', 'gestos', 'olhar_camera', ...REMINDERS])
 const REFUSED = 'A pessoa não deixou. Não tente fazer isso de outro jeito: diga que não foi feito e pergunte o que ela prefere.'
 
 /** A pessoa falou nisto? Pedir para fechar o Photoshop já fez um modelo pequeno fechar outra janela. */
@@ -117,7 +124,8 @@ export class Actions {
    * que foi pedido, um modelo capaz pode achar; sem ele, vale dizer o que houve.
    */
   async understand(text: string, sessionId: string, o: OrderOptions & { smart: () => Promise<boolean> }): Promise<Orders | null> {
-    const steps = this.reminder(text, sessionId, o) ?? parseOrders(text, o)
+    const gesture = this.gesture(text, sessionId, o)
+    const steps = gesture ? [gesture] : (this.reminder(text, sessionId, o) ?? parseOrders(text, o))
     const first = steps?.[0]
     if (!steps || !first) return null
     if (!this.on && !APART.has(first.tool) && !o.quick) return null
@@ -126,7 +134,8 @@ export class Actions {
       return { steps, first: await this.plan(first, sessionId, 0) }
     } catch (error) {
       if (!(error instanceof Refusal)) this.d.log('falha ao entender um pedido', error)
-      if ((!o.quick && !first.sure) || (await o.smart())) return null
+      // Dos gestos o modelo não sabe nada, nem o que é capaz de usar as ferramentas.
+      if (!gesture && ((!o.quick && !first.sure) || (await o.smart()))) return null
       return { steps, first: error instanceof Refusal ? error : new Refusal('Não consegui fazer isso.') }
     }
   }
@@ -134,9 +143,52 @@ export class Actions {
   /** Na tela inicial: a frase é um pedido, e não o começo de uma conversa? */
   isOrder(text: string): boolean {
     const o = { quick: false, assistantName: this.d.settings().assistantName }
+    return aboutGestures(text, { ...o, on: this.d.settings().gestures.on }) !== null || this.isReminder(text, o) || (this.on && parseOrders(text, o) !== null)
+  }
+
+  /** "Que gesto é esse?", "quando eu fizer paz e amor, abre o Spotify". */
+  private gesture(text: string, sessionId: string, o: OrderOptions): Step | null {
+    const memory = this.memory(sessionId)
+    const step = aboutGestures(text, { ...o, on: this.d.settings().gestures.on, last: memory.looked })
+    // "E agora?" só vale logo depois da pergunta.
+    const asked = step?.args.fazer
+    memory.looked = asked === 'ver' || asked === 'contar' ? asked : null
+    return step
+  }
+
+  /** A frase é sobre os gestos: quem olha a mão é a regra, e não uma foto. */
+  speaksOfGestures(text: string, sessionId: string, quick: boolean): boolean {
+    return this.gesture(text, sessionId, { quick, assistantName: this.d.settings().assistantName }) !== null
+  }
+
+  /** Fora de qualquer conversa, a frase é sobre lembretes? */
+  private isReminder(text: string, o: OrderOptions): boolean {
     const { reminders } = this.d
-    if (reminderSteps(text, { ...o, ...AT_REST, now: reminders.now(), marked: (which, bySubject) => isMarked(which, reminders, bySubject), timing: isTiming(reminders) })) return true
-    return this.on && parseOrders(text, o) !== null
+    return reminderSteps(text, { ...o, ...AT_REST, now: reminders.now(), marked: (which, bySubject) => isMarked(which, reminders, bySubject), timing: isTiming(reminders) }) !== null
+  }
+
+  /**
+   * Faz na hora, sem abrir conversa, o que a pessoa já tinha combinado com um gesto. Só o que dispensa
+   * pergunta e resposta: para o resto devolve nulo, e o pedido segue como se ela tivesse falado.
+   */
+  async quietly(order: string | Step, sessionId: string): Promise<string | null> {
+    let step = order
+    if (typeof step === 'string') {
+      const o = { quick: true, assistantName: this.d.settings().assistantName }
+      const steps = this.isReminder(step, o) ? null : parseOrders(step, o)
+      const [first, another] = steps ?? []
+      if (!first || another || first.prefersModel) return null
+      step = first
+    }
+    if (!this.on || !isTool(step.tool)) return null
+    try {
+      const plan = await this.plan(step, sessionId, 0)
+      if (plan.risk !== 'leve' && plan.risk !== 'livre') return null
+      return (await plan.run(AbortSignal.timeout(QUIET_MS))).say
+    } catch (error) {
+      if (!(error instanceof Refusal)) this.d.log(`falha no gesto que pede ${step.tool}`, error)
+      return null
+    }
   }
 
   /** Lembretes vêm antes das outras regras: "me lembra de comprar pão e leite às 6 e meia" não são três pedidos. */
@@ -236,7 +288,11 @@ export class Actions {
   private async plan(step: Step, sessionId: string, maxChars: number, said?: string): Promise<Plan> {
     if (!APART.has(step.tool) && this.d.settings().hands === 'desligado') throw new Refusal('As ações no computador estão desligadas. Dá para ligar em Ajustes.')
     const { files, programs } = this
-    const camera = { ...this.d.camera, on: this.d.camera.live() || this.d.settings().camera }
+    const settings = this.d.settings()
+    const live = this.d.camera.live()
+    const camera = { ...this.d.camera, live, on: live || settings.camera }
+    const { change, still, watched } = this.d.gestures
+    const gestures: GestureDesk = { settings: settings.gestures, acts: settings.hands !== 'desligado', watched: watched(), change, still }
     const { reminders, about, portable } = this.d
     return (TOOLS[step.tool as ToolName] as Tool).plan(step.args as Args, {
       hands: this.d.hands,
@@ -245,6 +301,7 @@ export class Actions {
       memory: this.memory(sessionId),
       maxChars,
       camera,
+      gestures,
       reminders,
       about: () => about(sessionId),
       portable: portable(),

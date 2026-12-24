@@ -190,6 +190,15 @@ export class Call {
     })
   }
 
+  /** O que a pessoa respondeu com um gesto vale como fala: a resposta vem em voz alta. */
+  signed(text: string) {
+    this.enqueue(async () => {
+      if (this.ended) return
+      if (this.turn) await this.stopTurn()
+      await this.reply(text, false)
+    })
+  }
+
   /** Para de falar ou de pensar e volta a ouvir. */
   interrupt() {
     this.enqueue(async () => {
@@ -226,6 +235,15 @@ export class Call {
   /** Está no meio de uma resposta? */
   get busy() {
     return this.turn !== null
+  }
+
+  get phase(): CallState {
+    return this.state ?? 'preparando'
+  }
+
+  /** A última coisa que ele disse foi uma pergunta, e a vez é da pessoa. */
+  get asked() {
+    return this.turn === null && this.lastSpoken.trim().endsWith('?')
   }
 
   // Da tela

@@ -59,6 +59,14 @@ static class Json {
     return Get(o, key) as Dictionary<string, object>;
   }
 
+  public static List<Dictionary<string, object>> Children(IDictionary<string, object> o, string key) {
+    var list = new List<Dictionary<string, object>>();
+    var items = Get(o, key) as object[];
+    if (items == null) return list;
+    foreach (var item in items) if (item is Dictionary<string, object>) list.Add((Dictionary<string, object>)item);
+    return list;
+  }
+
   public static List<string> Texts(IDictionary<string, object> o, string key) {
     var list = new List<string>();
     var items = Get(o, key) as object[];

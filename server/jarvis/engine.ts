@@ -412,6 +412,7 @@ export class Engine {
     // Ao refazer ou corrigir a última fala, a foto dela continua valendo; o que veio antes é que é a conversa.
     const at = input.mode === 'new' ? messages.length : messages.findLastIndex((m) => m.role === 'user')
     if (messages[at]?.image) return false
+    if (this.d.actions.speaksOfGestures(content, session.id, session.quick)) return false
     if (input.look) return true
     const before = messages.slice(0, at)
     const near = session.quick || !!input.near

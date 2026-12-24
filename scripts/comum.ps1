@@ -83,8 +83,8 @@ function New-ProgramaJarvis([string]$raiz) {
     "/win32icon:$(Join-Path $raiz 'public\icone.ico')", "/win32manifest:$(Join-Path $raiz 'windows\JARVIS.manifest')",
     "/lib:$($net.TrimEnd('\')),$(Join-Path $net 'WPF')")
   $opcoes += $partes | ForEach-Object { "/r:$_.dll" }
-  # A câmera e a leitura de texto em imagens são do próprio Windows (10 em diante).
-  $opcoes += 'Foundation', 'Media', 'Graphics', 'Storage', 'Globalization', 'Devices' | ForEach-Object { "/r:$(Join-Path $env:SystemRoot "System32\WinMetadata\Windows.$_.winmd")" }
+  # A câmera, a leitura de texto em imagens e quem roda os reconhecedores de gestos são do próprio Windows (10 em diante).
+  $opcoes += 'Foundation', 'AI', 'Media', 'Graphics', 'Storage', 'Globalization', 'Devices' | ForEach-Object { "/r:$(Join-Path $env:SystemRoot "System32\WinMetadata\Windows.$_.winmd")" }
   $opcoes += Get-ChildItem -LiteralPath (Join-Path $raiz 'windows') -Filter '*.cs' | ForEach-Object { $_.FullName }
   & $csc $opcoes | Out-Host
   if ($LASTEXITCODE -ne 0) { return $false }

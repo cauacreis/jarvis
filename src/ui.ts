@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import type { GestureName } from '@shared/types'
 
 // Estado de interface que não é dado: avisos, confirmação, paleta e o rastro em foco.
 
@@ -13,6 +14,8 @@ export const ui = reactive({
   movingSession: null as string | null,
   /** Uma tela pedida de fora desta janela, como ao clicar no aviso de um lembrete. */
   goTo: null as string | null,
+  /** O último gesto visto enquanto a pessoa experimenta em Ajustes. */
+  gesture: null as { name: GestureName } | null,
   /** Conversa sendo arrastada na lista lateral. */
   draggingSession: null as string | null,
 })

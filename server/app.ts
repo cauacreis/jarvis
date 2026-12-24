@@ -7,6 +7,8 @@ import {
   CONTEXT_SIZES,
   DEFAULT_ASSISTANT_NAME,
   DOSSIER_SECTIONS,
+  FREE_GESTURES,
+  GESTURE_TIMES,
   HANDS_MODES,
   IMAGE_SIDE,
   IMAGE_SMALL_SIDE,
@@ -23,6 +25,7 @@ import {
   VOICES,
   type AudioEvent,
   type CompanionSettings,
+  type GestureSettings,
   type DossierEdit,
   type HardwareInfo,
   type InstalledModel,
@@ -223,6 +226,8 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
   const hands = deps.hands ?? new WindowsHands(config.programExe, log)
   const confirmations = new Confirmations(events)
   const reminders = new Reminders({ repo: () => repo, now: deps.now, log })
+  /** Enquanto ele olha o que a pessoa mostra, os gestos dela não valem como ordem. */
+  const still = <T>(run: () => Promise<T>): Promise<T> => companion?.still(run) ?? run()
   const actions: Actions = new Actions({
     hands,
     closed: config.closedFolders,
@@ -230,6 +235,15 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
     confirmations,
     settings: () => repo.getSettings(),
     camera: { live: () => activeCall?.call.showing ?? false, eyes: () => engine.eyes(), shoot: takePhoto },
+    gestures: {
+      watched: () => companion !== null,
+      change: (next) => {
+        repo.updateSettings({ gestures: { ...repo.getSettings().gestures, ...next } })
+        companion?.refresh()
+        events.emit({ type: 'status' })
+      },
+      still,
+    },
     reminders,
     about: aboutReminder,
     portable: () => companion?.portable ?? false,
@@ -305,7 +319,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
       if (shown && repo.hasPendingImage(shown)) return shown
       throw new Refusal('Não recebi a imagem da câmera. Tente de novo.')
     }
-    const photo = fromCamera(await hands.ask<CameraPhoto>('foto', { lado: IMAGE_SIDE, menor: IMAGE_SMALL_SIDE }))
+    const photo = fromCamera(await still(() => hands.ask<CameraPhoto>('foto', { lado: IMAGE_SIDE, menor: IMAGE_SMALL_SIDE })))
     if (!photo) throw new Refusal('A câmera devolveu uma imagem com defeito. Tente de novo.')
     return repo.insertImage(photo)
   }
@@ -421,6 +435,14 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
     const body = await readJson(req)
     if (!companion) throw new HttpError(409, 'O ícone do JARVIS perto do relógio não está ligado. Abra o JARVIS pelo atalho e tente de novo.')
     companion.setStartup(boolean(body.on, 'on'))
+    return json({ ok: true })
+  })
+
+  // Em Ajustes, a pessoa faz os gestos para ver se ele entende. Enquanto isso, nenhum faz nada.
+  router.post('/api/gestos/experimentar', async (req) => {
+    const body = await readJson(req)
+    if (!companion) throw new HttpError(409, 'O ícone do JARVIS perto do relógio não está ligado. Abra o JARVIS pelo atalho e tente de novo.')
+    companion.tryGestures(boolean(body.on, 'on'))
     return json({ ok: true })
   })
 
@@ -714,6 +736,24 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
       patch.voice = next
     }
     if (body.camera !== undefined) patch.camera = boolean(body.camera, 'camera')
+    if (body.gestures !== undefined) {
+      if (!body.gestures || typeof body.gestures !== 'object' || Array.isArray(body.gestures)) throw new HttpError(400, 'Campo inválido: gestures')
+      const g = body.gestures as Record<string, unknown>
+      const next: GestureSettings = { ...repo.getSettings().gestures }
+      if (g.on !== undefined) next.on = boolean(g.on, 'gestures.on')
+      if (g.when !== undefined) next.when = oneOf(g.when, GESTURE_TIMES, 'gestures.when')
+      if (g.orders !== undefined) {
+        if (!g.orders || typeof g.orders !== 'object' || Array.isArray(g.orders)) throw new HttpError(400, 'Campo inválido: gestures.orders')
+        next.orders = { ...next.orders }
+        for (const [name, order] of Object.entries(g.orders)) {
+          const gesture = oneOf(name, FREE_GESTURES, 'gestures.orders')
+          const text = optionalText(order, 'gestures.orders', LIMITS.gestureOrder)
+          if (text) next.orders[gesture] = text
+          else delete next.orders[gesture]
+        }
+      }
+      patch.gestures = next
+    }
     if (body.speakReminders !== undefined) patch.speakReminders = boolean(body.speakReminders, 'speakReminders')
     if (body.hands !== undefined) patch.hands = oneOf(body.hands, HANDS_MODES, 'hands')
     if (body.companion !== undefined) {
@@ -731,7 +771,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
       patch.companion = next
     }
     const updated = repo.updateSettings(patch)
-    if (patch.companion || patch.assistantName) companion?.refresh()
+    if (patch.companion || patch.assistantName || patch.gestures || patch.hands) companion?.refresh()
     events.emit({ type: 'status' })
     return json(updated)
   })
@@ -1314,6 +1354,9 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
       reminders,
       prepare: () => actions.prepare(),
       busy: () => activeCall !== null || installingVoice !== null,
+      windowCall: () => activeCall?.call ?? null,
+      handsOn: () => actions.on,
+      quietly: (order, sessionId) => actions.quietly(order, sessionId),
       send: (message) => {
         ws.send(JSON.stringify(message))
       },
@@ -1351,6 +1394,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps =
         voice,
         send: (message) => {
           ws.send(JSON.stringify(message))
+          if (message.type === 'estado') companion?.sense()
         },
         sendAudio: (bytes) => {
           ws.sendBinary(bytes)

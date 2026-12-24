@@ -580,7 +580,7 @@ export const waitingReminders = computed(() => inFront(store.reminders.open, new
 // Ajustes
 
 type Editable = 'model' | 'numCtx' | 'userName' | 'assistantName' | 'setupDone' | 'voice' | 'hands' | 'camera' | 'speakReminders'
-export async function saveSettings(patch: Partial<Pick<Settings, Editable>> & { companion?: Partial<Settings['companion']> }) {
+export async function saveSettings(patch: Partial<Pick<Settings, Editable>> & { companion?: Partial<Settings['companion']>; gestures?: Partial<Settings['gestures']> }) {
   const settings = await api.patch<Settings>('/api/settings', patch)
   if (store.status) store.status.settings = settings
   if (store.profile) store.profile.userName = settings.userName
@@ -657,6 +657,9 @@ function handle(event: ServerEvent) {
       break
     case 'reminders':
       void loadReminders().catch(() => {})
+      break
+    case 'gesture':
+      ui.gesture = { name: event.gesture }
       break
     case 'go':
       ui.goTo = event.path

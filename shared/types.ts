@@ -291,6 +291,7 @@ export interface Settings {
   hands: HandsMode
   /** Ele abre a câmera quando a pessoa pede para olhar algo. */
   camera: boolean
+  gestures: GestureSettings
   /** Na hora do lembrete, além do toque, ele fala. */
   speakReminders: boolean
   companion: CompanionSettings
@@ -314,6 +315,29 @@ export interface CompanionSettings {
   hotkey: string
 }
 
+// Gestos
+
+export const GESTURES = ['acenar', 'ligar', 'mao', 'joinha', 'negativo', 'silencio', 'paz', 'ok', 'rock', 'tres', 'quatro', 'punho', 'um'] as const
+export type GestureName = (typeof GESTURES)[number]
+/** Estes não têm sentido fixo: a pessoa escolhe o que cada um faz. */
+export const FREE_GESTURES = ['paz', 'ok', 'rock', 'tres', 'quatro', 'punho', 'um'] as const satisfies readonly GestureName[]
+export type FreeGesture = (typeof FREE_GESTURES)[number]
+
+/** sempre: a câmera fica aberta. comigo: só durante uma conversa, uma pergunta ou um lembrete. */
+export const GESTURE_TIMES = ['sempre', 'comigo'] as const
+export type GestureTime = (typeof GESTURE_TIMES)[number]
+
+export interface GestureSettings {
+  on: boolean
+  when: GestureTime
+  /** O que a pessoa escolheu para cada gesto livre, escrito como um pedido. */
+  orders: Partial<Record<FreeGesture, string>>
+}
+
+/** ocupada: outro programa está com ela, e ele espera. */
+export const CAMERA_STATES = ['aberta', 'fechada', 'ocupada', 'falhou'] as const
+export type CameraState = (typeof CAMERA_STATES)[number]
+
 export interface CompanionStatus {
   /** Falso: outro programa já usa esse atalho. */
   hotkeyOk: boolean
@@ -322,6 +346,8 @@ export interface CompanionStatus {
   listening: boolean
   /** Por que o microfone não abre, se não abre. */
   microphone: string | null
+  /** A câmera dos gestos, e o que há de errado com ela, se houver. */
+  camera: { state: CameraState; message: string }
 }
 
 // Lembretes
@@ -618,6 +644,8 @@ export type ServerEvent =
   | { type: 'reminders' }
   /** O cartão pediu para ver algo: a janela aberta vai até lá. */
   | { type: 'go'; path: string }
+  /** Experimentando em Ajustes: a pessoa fez este gesto. */
+  | { type: 'gesture'; gesture: GestureName }
   | { type: 'session'; session: Session }
   | { type: 'generating'; sessionId: string; on: boolean }
   | { type: 'message'; sessionId: string; message: Message }
@@ -642,6 +670,8 @@ export const LIMITS = {
   projectNotes: 2000,
   /** Um lembrete é uma linha: ela aparece no cartão e é falada. */
   reminder: 200,
+  /** O pedido de um gesto também é uma linha. */
+  gestureOrder: 120,
   /** Um áudio de 15 minutos dá umas 2.200 palavras: ainda cabe na memória do modelo pequeno. */
   audioSeconds: 15 * 60,
   audioBytes: 30 * 1024 * 1024,

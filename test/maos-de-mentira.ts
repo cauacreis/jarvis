@@ -10,7 +10,7 @@ import { DEFAULT_SETTINGS, Repo } from '../server/db/repo'
 import { MIGRATIONS } from '../server/db/schema'
 import { EventBus } from '../server/events'
 import { Reminders } from '../server/lembretes/lembretes'
-import { IMAGE_SIDE, IMAGE_SMALL_SIDE, type Settings } from '../shared/types'
+import { type GestureSettings, IMAGE_SIDE, IMAGE_SMALL_SIDE, type Settings } from '../shared/types'
 
 // As mãos dos testes: nada abre nem muda neste computador, e tudo o que foi pedido fica anotado.
 
@@ -32,6 +32,12 @@ export function fakeReminders(now?: () => Date): Reminders {
   const repo = new Repo(db)
   return new Reminders({ repo: () => repo, now, log: () => {} })
 }
+/** Os gestos sem o programa que os vê. O que muda fica nos ajustes do teste. */
+const fakeGestures = (settings: Settings) => ({
+  watched: () => true,
+  change: (next: Partial<GestureSettings>) => void (settings.gestures = { ...settings.gestures, ...next }),
+  still: <T>(run: () => Promise<T>) => run(),
+})
 const alone = { about: () => ({ sessionId: null, title: '', before: '' }), portable: () => false }
 
 export const noActions = () =>
@@ -42,6 +48,7 @@ export const noActions = () =>
     confirmations: new Confirmations(new EventBus()),
     settings: () => DEFAULT_SETTINGS,
     camera: noCamera,
+    gestures: fakeGestures({ ...DEFAULT_SETTINGS }),
     reminders: fakeReminders(),
     ...alone,
     log: () => {},
@@ -80,6 +87,8 @@ export class FakeHands implements Hands {
   copied = 'algo copiado'
   /** O que o Windows lê na foto, ou o motivo de a câmera não ter aberto. */
   photo: { written: string } | { fails: string } = { written: '' }
+  /** As mãos que a câmera vê agora. */
+  signs: { gesto: string; dedos: number }[] = []
   volume = { nivel: 40, mudo: false }
   state = {
     bateria: { nivel: 48, tomada: false, carregando: false, minutos: 130 } as { nivel: number; tomada: boolean; carregando: boolean; minutos: number } | null,
@@ -135,6 +144,8 @@ export class FakeHands implements Hands {
         this.volume = { nivel: Math.max(0, Math.min(100, level)), mudo: typeof data.mudo === 'boolean' ? data.mudo : mudo }
         return this.volume
       }
+      case 'gesto':
+        return { maos: this.signs }
       case 'brilho':
         return { nivel: typeof data.nivel === 'number' ? data.nivel : 50 }
       case 'ler-janela':
@@ -175,6 +186,7 @@ export function fakeActions(hands: FakeHands, settings: Partial<Settings> = {}, 
     confirmations,
     settings: () => now,
     camera: noCamera,
+    gestures: fakeGestures(now),
     reminders,
     ...alone,
     log: (message) => void logs.push(message),

@@ -5,6 +5,7 @@ import { CONTEXT_SIZES, type HandsMode, type ImportResult, type TuneResult } fro
 import { api } from '@/api'
 import CameraSettings from '@/components/CameraSettings.vue'
 import CompanionSettings from '@/components/CompanionSettings.vue'
+import GestureSettings from '@/components/GestureSettings.vue'
 import ModelSetup from '@/components/ModelSetup.vue'
 import OutsideAis from '@/components/OutsideAis.vue'
 import VoiceSettings from '@/components/VoiceSettings.vue'
@@ -276,6 +277,14 @@ async function restore(event: Event) {
             <p class="mt-1 text-[13px] leading-5 text-fg-3">Para mostrar algo e perguntar sobre aquilo.</p>
           </div>
           <CameraSettings />
+        </section>
+
+        <section id="gestos" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
+          <div>
+            <h2 class="text-[15px] font-medium">Gestos</h2>
+            <p class="mt-1 text-[13px] leading-5 text-fg-3">Para responder, parar e chamar com a mão.</p>
+          </div>
+          <GestureSettings />
         </section>
 
         <section id="chamar" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">

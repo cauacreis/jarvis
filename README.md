@@ -2,7 +2,7 @@
 
 Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pergunta até entender, pede o cenário final que você quer alcançar, mostra o terreno, abre caminhos, ataca os pontos fracos e conversa até vocês fecharem uma decisão. Aprende o seu jeito de pensar, fica ligado perto do relógio e faz coisas no computador quando você chama. Nada sai da sua máquina, a não ser que você conecte uma IA de fora.
 
-**Estado (24/12/2026):** a conversa, a voz, os projetos, o sempre ligado, a câmera e os lembretes estão construídos e testados no notebook com modelos pequenos. Falta validar com o modelo grande na máquina nova ([docs/contexto.md](docs/contexto.md), seção 5).
+**Estado (24/12/2026):** a conversa, a voz, os projetos, o sempre ligado, a câmera, os lembretes e os gestos estão construídos e testados no notebook com modelos pequenos. Falta validar com o modelo grande na máquina nova ([docs/contexto.md](docs/contexto.md), seção 5).
 
 ## O que ele faz
 
@@ -58,6 +58,28 @@ Na hora, um cartão aparece no canto da tela, com um toque, e a voz diz o que é
 
 **O computador precisa estar ligado.** Desligado, ou suspenso com a tampa fechada, ele não toca: o aviso aparece quando você voltar. Os lembretes ficam só aqui. Não vão para o celular nem para a sua agenda.
 
+## Gestos
+
+Em Ajustes > Gestos, ligue "Entender meus gestos". A partir daí, a mão responde no lugar da voz:
+
+| Gesto | O que faz |
+|---|---|
+| Acenar, ou telefone com a mão | Chama o JARVIS |
+| Joinha | Sim. Num lembrete, "feito". Com música tocando, aumenta o volume |
+| Polegar para baixo | Não. Num lembrete, adia. Com música tocando, abaixa o volume |
+| Mão aberta | Faz ele parar de falar, para o alarme, recusa a pergunta. Com música, pausa e continua |
+| Dedo nos lábios | Faz ele parar de falar e para o alarme |
+| Paz e amor, ok, rock, punho fechado, um, três ou quatro dedos | O que você combinar |
+
+- **Para combinar**, escreva o pedido em Ajustes ou diga "Jarvis, quando eu fizer paz e amor, abre o Spotify". O que não tem volta continua esperando o seu sim.
+- **Segure a mão parada** por cerca de um segundo, de frente para a câmera. Um aviso no canto da tela mostra o que o gesto vai fazer enquanto você segura. Se não era isso, abaixe a mão.
+- **Pergunte:** "que gesto é esse?", "quantos dedos eu tô mostrando?", "quais gestos você entende?".
+- **Para desligar:** "desliga os gestos", "desliga a câmera", o menu do ícone perto do relógio ou Ajustes.
+
+**A luz da câmera fica acesa enquanto ela estiver aberta.** Em Ajustes você escolhe: "O tempo todo" ou "Só quando for preciso", que é numa conversa por voz, numa pergunta ou num lembrete. Só no primeiro caso dá para chamar acenando, mexer na música e usar os gestos combinados. A câmera fecha quando a tela bloqueia ou apaga, e quando outro programa precisa dela.
+
+Rodar comando nunca vale por gesto, só por clique. Pouca luz e mão longe atrapalham: confira em Ajustes > Gestos > Experimentar, onde nenhum gesto faz nada.
+
 ## Outras IAs
 
 O modelo local é o padrão. Se quiser respostas de um modelo maior, conecte a sua chave em Ajustes > Outras IAs: OpenAI, Anthropic, Google, xAI, DeepSeek, Mistral, Groq, OpenRouter ou outro endereço no mesmo formato da OpenAI. Quem cobra é o serviço, pela sua conta. Enquanto uma IA de fora estiver em uso, a conversa sai do computador, com as fotos que você mostrar, e a caixa de mensagem mostra para onde vai.
@@ -90,7 +112,7 @@ As opções `-SemVoz`, `-SemAtalho` e `-ManterOllama` pulam a voz, a pergunta do
 ## Usar
 
 - Abra pelo atalho JARVIS na área de trabalho ou pelo `JARVIS.cmd` na pasta. Ele abre numa janela própria do Edge, em http://127.0.0.1:7700.
-- Ele continua ligado perto do relógio depois que a janela fecha. Um clique no ícone abre a janela. Com o botão direito aparecem "Falar agora", atender pelo nome, "Ligar junto com o Windows" e "Sair", que desliga tudo. O Windows pode esconder o ícone atrás da setinha; arraste para fora se quiser ver sempre.
+- Ele continua ligado perto do relógio depois que a janela fecha. Um clique no ícone abre a janela. Com o botão direito aparecem "Falar agora", atender pelo nome, ver gestos, "Ligar junto com o Windows" e "Sair", que desliga tudo. O Windows pode esconder o ícone atrás da setinha; arraste para fora se quiser ver sempre.
 - `scripts\parar.ps1` também desliga tudo.
 - Se algo falhar, o motivo fica em `data\jarvis-erros.log`.
 
@@ -115,7 +137,7 @@ O perfil e os ajustes não vão nesse arquivo. Para levar tudo, use "Cópia de s
 
 - O servidor só aceita conexões desta máquina (127.0.0.1) e só conversa com o Ollama local, a não ser que você conecte uma IA de fora e escolha um modelo dela.
 - As chaves das IAs de fora ficam no Cofre de Credenciais do Windows. Não vão para `data/`, para a cópia de segurança nem para a exportação, e a tela só mostra os quatro últimos caracteres.
-- A câmera só abre quando você pede, tira uma foto e fecha. Com a tela bloqueada, não abre. Se a ideia de olhar for do modelo, ele pergunta antes. As fotos ficam no banco, sem o lugar e a data que o celular grava nelas.
+- A câmera só abre quando você pede, tira uma foto e fecha. A exceção são os gestos, que vêm desligados: com eles, ela fica aberta quando você escolheu. A imagem dos gestos é analisada na memória do programa e descartada na hora: não é guardada, não vai para a conversa nem para IA nenhuma. Com a tela bloqueada, a câmera não abre. Se a ideia de olhar for do modelo, ele pergunta antes. As fotos ficam no banco, sem o lugar e a data que o celular grava nelas.
 - Um texto escondido num arquivo ou numa foto pode tentar dar ordens ao modelo. Por isso, depois de ler um arquivo, a tela ou uma foto, tudo o que o modelo pedir além de ler, procurar e mexer em volume ou janelas espera o seu sim.
 - Senhas, chaves, dados dos navegadores e o banco do próprio JARVIS nunca são lidos nem mexidos, e nada muda nas pastas do Windows e dos programas.
 - Não há telemetria, CDN nem fonte de fora: a aba de rede do navegador só mostra 127.0.0.1.
@@ -132,6 +154,13 @@ Tudo de uso livre, com crédito aos autores:
 - Vozes: George, Charles, Anna, Vera e Azelma vêm do [VCTK](https://datashare.ed.ac.uk/handle/10283/3443) (CC BY 4.0); Stuart e Caro, do [Voice-Zero](https://github.com/OwenTyme/voice-zero), com gravações do LibriVox (CC0); Javert, do [Unmute Voice Donation](https://unmute.sh/voice-donation) (CC0).
 - Reconhecimento: [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), da NVIDIA (CC BY 4.0), convertido e lido pelo [onnx-asr](https://github.com/istupakov/onnx-asr) (MIT).
 - Detecção de fala: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
+
+## Créditos dos gestos
+
+Tudo Apache 2.0, com a origem de cada arquivo em [windows/gestos/LEIA-ME.md](windows/gestos/LEIA-ME.md):
+
+- Mãos e gestos: [dynamic_gestures](https://github.com/ai-forever/dynamic_gestures), da ai-forever, treinado com o [HaGRID](https://github.com/hukenovs/hagrid).
+- Pontos da mão: MediaPipe Hands, do Google, [convertido pelo OpenCV](https://huggingface.co/opencv/handpose_estimation_mediapipe).
 
 ## Desenvolvimento
 

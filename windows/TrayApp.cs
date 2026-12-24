@@ -23,8 +23,10 @@ class TrayApp {
   Link link;
   Card card;
   ReminderCard reminder;
+  GestureHint hint;
+  GestureWatcher gestures;
   NotifyIcon icon;
-  ToolStripMenuItem openItem, talkItem, listenItem, startupItem;
+  ToolStripMenuItem openItem, talkItem, listenItem, gestureItem, startupItem;
   HwndSource messages;
   Speaker speaker;
   Ringer ringer;
@@ -36,6 +38,8 @@ class TrayApp {
   string microphoneMode = "fechado";
   volatile float microphoneLevel;
   volatile bool connected;
+  /// <summary>A câmera está aberta agora, esperando um gesto.</summary>
+  bool watching;
   /// <summary>Aberto já com o pedido de falar: atende assim que o servidor responder.</summary>
   bool callOnConnect;
   bool quitting;
@@ -60,6 +64,7 @@ class TrayApp {
 
     messages = new HwndSource(new HwndSourceParameters("JARVIS") { Width = 0, Height = 0, WindowStyle = 0, ParentWindow = new IntPtr(-3) });
     messages.AddHook(OnWindowMessage);
+    Native.WatchDisplay(messages.Handle);
     card = new Card();
     card.Typed += text => link.Send("type", "texto", "texto", text);
     card.Answered += (id, yes) => {
@@ -80,6 +85,21 @@ class TrayApp {
       ringer.Ring("");
       link.Send("type", "lembrete", "id", id, "fazer", answer);
     };
+    hint = new GestureHint { Below = () => card.Taken + reminder.Taken };
+    card.Moved += hint.Place;
+    reminder.Moved += hint.Place;
+    gestures = new GestureWatcher(HandReader.Folder);
+    gestures.Shown += view => OnUi(() => hint.Update(view));
+    gestures.Made += (gesture, means) => OnUi(() => {
+      hint.Done("");
+      link.Send("type", "gesto", "gesto", gesture, "vale", means);
+    });
+    gestures.Changed += (state, why) => OnUi(() => {
+      watching = state == "aberta";
+      camera = Json.Object("type", "camera", "estado", state, "mensagem", why);
+      TellCamera();
+      Refresh();
+    });
     BuildIcon();
     UseHotkey("Ctrl+Alt+J");
 
@@ -115,6 +135,7 @@ class TrayApp {
   void OnLocked(bool on) {
     locked = on;
     if (on) UseMicrophone("fechado");
+    gestures.Lock(on);
     link.Send("type", "tela", "bloqueada", on);
   }
 
@@ -125,6 +146,7 @@ class TrayApp {
       link.Send("type", "ola", "versao", 1, "portatil", (SystemInformation.PowerStatus.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) == 0);
       TellHotkey();
       TellStartup();
+      TellCamera();
       if (callOnConnect) Call("menu");
       callOnConnect = false;
     } else {
@@ -133,6 +155,8 @@ class TrayApp {
       ringer.Ring("");
       card.Update(Json.Object("estado", "oculto"), null);
       reminder.Update(Json.Object("id", ""), null);
+      // Sem o servidor, um gesto não tem quem o atenda.
+      gestures.Use(false, new Meaning[0]);
       keeper.CheckNow();
     }
     Refresh();
@@ -145,6 +169,7 @@ class TrayApp {
         voiceInstalled = Json.Bool(message, "vozInstalada");
         card.Hears = voiceInstalled;
         listenItem.Checked = Json.Bool(message, "atenderPeloNome");
+        gestureItem.Checked = Json.Bool(message, "verGestos");
         UseHotkey(Json.Text(message, "atalho"));
         Refresh();
         break;
@@ -193,6 +218,12 @@ class TrayApp {
       case "inicio":
         UseStartup(Json.Bool(message, "on"));
         break;
+      case "gestos":
+        gestures.Use(Json.Bool(message, "camera"), Json.Children(message, "valem").ConvertAll(Meaning.From).ToArray());
+        break;
+      case "gesto-fez":
+        hint.Done(Json.Text(message, "texto"));
+        break;
     }
   }
 
@@ -234,6 +265,8 @@ class TrayApp {
   // Atalho de teclado
 
   IntPtr OnWindowMessage(IntPtr window, int message, IntPtr wide, IntPtr extra, ref bool handled) {
+    var off = Native.DisplayOff(message, wide, extra);
+    if (off.HasValue && gestures != null) gestures.Dim(off.Value);
     if (message != HotkeyMessage || wide.ToInt32() != HotkeyId) return IntPtr.Zero;
     handled = true;
     Call("atalho");
@@ -253,6 +286,14 @@ class TrayApp {
 
   void TellHotkey() {
     link.Send("type", "atalho", "ok", hotkey.Length == 0 || registered == hotkey);
+  }
+
+  // A câmera dos gestos
+
+  Dictionary<string, object> camera = Json.Object("type", "camera", "estado", "fechada", "mensagem", "");
+
+  void TellCamera() {
+    if (connected) link.Send(camera);
   }
 
   // Ligar junto com o Windows
@@ -315,6 +356,7 @@ class TrayApp {
     if (microphone != null) microphone.Stop();
     speaker.Stop();
     ringer.Stop();
+    gestures.Stop();
     icon.Visible = false;
     if (stopServer) {
       Startup.Goodbye();
@@ -331,10 +373,11 @@ class TrayApp {
     openItem = new ToolStripMenuItem("", null, (s, e) => OpenWhenReady());
     talkItem = new ToolStripMenuItem("Falar agora", null, (s, e) => Call("menu"));
     listenItem = new ToolStripMenuItem("", null, (s, e) => link.Send("type", "opcao", "nome", "atenderPeloNome", "on", !listenItem.Checked));
+    gestureItem = new ToolStripMenuItem("Ver gestos pela câmera", null, (s, e) => link.Send("type", "opcao", "nome", "verGestos", "on", !gestureItem.Checked));
     startupItem = new ToolStripMenuItem("Ligar junto com o Windows", null, (s, e) => UseStartup(!Startup.On));
     var menu = new ContextMenuStrip { Renderer = new NightRenderer(), ShowImageMargin = false, ShowCheckMargin = true, Font = new Font("Segoe UI", 9.5f), Padding = new Padding(2, 6, 2, 6) };
     menu.Items.AddRange(new ToolStripItem[] {
-      openItem, talkItem, new ToolStripSeparator(), listenItem, startupItem, new ToolStripSeparator(),
+      openItem, talkItem, new ToolStripSeparator(), listenItem, gestureItem, startupItem, new ToolStripSeparator(),
       new ToolStripMenuItem("Sair", null, (s, e) => AskToLeave()),
     });
     foreach (ToolStripItem item in menu.Items) if (item is ToolStripMenuItem) item.Padding = new Padding(0, 4, 0, 4);
@@ -360,9 +403,10 @@ class TrayApp {
     talkItem.ShortcutKeyDisplayString = registered;
     listenItem.Text = voiceInstalled ? "Atender quando eu disser \"" + assistant + "\"" : "Atender pelo nome (instale a voz em Ajustes)";
     listenItem.Enabled = connected && voiceInstalled;
+    gestureItem.Enabled = connected;
     var listening = microphoneMode != "fechado";
     var status = !keeper.Up ? "ligando" : microphoneMode == "espera" ? "esperando o nome" : listening ? "ouvindo" : "ligado";
-    var text = assistant + ": " + status;
+    var text = assistant + ": " + status + (watching ? ", câmera aberta" : "");
     icon.Text = text.Length > 63 ? text.Substring(0, 63) : text;
     var old = icon.Icon;
     icon.Icon = Draw(keeper.Up, listening);

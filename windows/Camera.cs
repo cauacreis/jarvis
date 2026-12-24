@@ -28,11 +28,11 @@ static class Camera {
   /// </summary>
   const int SettleMs = 600, SettleMaxMs = 3000, SteadyMs = 250, ChooseMs = 500, PatienceMs = 6500;
   /// <summary>Média de luz, de 0 a 255. Se nunca passar disto, a lente está tampada ou o lugar está no escuro.</summary>
-  const double Dark = 9;
+  public const double Dark = 9;
 
   /// <summary>A mesma foto em dois tamanhos: a que a pessoa vê e a que um computador lento consegue ler logo.</summary>
   public static object Photo(int side, int smaller) {
-    if (Native.ScreenLocked()) throw new Hands.Refusal("Com a tela bloqueada, a câmera fica fechada.");
+    if (Native.ScreenLocked()) throw new Hands.Refusal(Locked);
     return Away(() => Take(side, smaller));
   }
 
@@ -45,36 +45,54 @@ static class Camera {
   }
 
   /// <summary>A câmera do Windows não gosta da linha principal: o trabalho vai para outra.</summary>
-  static object Away(Func<object> work) {
+  public static object Away(Func<object> work) {
     return Task.Run(work).GetAwaiter().GetResult();
   }
 
   static object Take(int side, int smaller) {
     string id;
-    var group = Find(out id);
-    using (var capture = Open(group, id)) {
+    var group = Find(true, out id);
+    using (var capture = Open(group, id, MediaCaptureSharingMode.ExclusiveControl, MediaCaptureSharingMode.SharedReadOnly)) {
       var best = Choose(capture, capture.FrameSources[id]);
-      if (best.Light < Dark) throw new Hands.Refusal("A imagem da câmera veio preta. Confira se ela não está tampada e se o lugar tem luz.");
+      if (best.Light < Dark) throw new Hands.Refusal(Black);
       var text = Text(best);
       using (var picture = best.Picture(side))
       using (var small = best.Picture(smaller)) return Json.Object("imagem", Jpeg(picture), "pequena", Jpeg(small), "texto", text);
     }
   }
 
-  static MediaFrameSourceGroup Find(out string id) {
+  public const string Busy = "Não consegui abrir a câmera. Outro programa pode estar usando.";
+  public const string Locked = "Com a tela bloqueada, a câmera fica fechada.";
+  public const string Black = "A imagem da câmera veio preta. Confira se ela não está tampada e se o lugar tem luz.";
+
+  /// <summary>
+  /// A câmera deste computador, de preferência a que fica virada para a pessoa. A de um celular ligado
+  /// ao Windows aparece na mesma lista: só com "phone", e se não houver outra.
+  /// </summary>
+  public static MediaFrameSourceGroup Find(bool phone, out string id) {
+    MediaFrameSourceGroup best = null;
+    var most = phone ? -1 : 1;
+    id = null;
     foreach (var group in Wait(MediaFrameSourceGroup.FindAllAsync(), 5000)) {
       var color = group.SourceInfos.FirstOrDefault(s => s.SourceKind == MediaFrameSourceKind.Color && s.MediaStreamType != MediaStreamType.Photo);
       if (color == null) continue;
+      var device = color.DeviceInformation;
+      var own = (device == null ? group.Id : device.Id).IndexOf("VCAMDEVAPI", StringComparison.OrdinalIgnoreCase) < 0;
+      var front = device != null && device.EnclosureLocation != null && device.EnclosureLocation.Panel == Windows.Devices.Enumeration.Panel.Front;
+      var rank = (own ? 2 : 0) + (front ? 1 : 0);
+      if (rank <= most) continue;
+      most = rank;
+      best = group;
       id = color.Id;
-      return group;
     }
-    throw new Hands.Refusal("Não achei nenhuma câmera neste computador.");
+    if (best == null) throw new Hands.Refusal("Não achei nenhuma câmera neste computador.");
+    return best;
   }
 
-  /// <summary>Com a câmera só para si dá para pedir uma imagem maior. Se outro programa já a usa, olha junto com ele.</summary>
-  static MediaCapture Open(MediaFrameSourceGroup group, string id) {
+  /// <summary>Tenta cada modo, na ordem. Com a câmera só para si dá para pedir uma imagem maior; se outro programa já a usa, olha junto com ele.</summary>
+  public static MediaCapture Open(MediaFrameSourceGroup group, string id, params MediaCaptureSharingMode[] ways) {
     Exception why = null;
-    foreach (var sharing in new[] { MediaCaptureSharingMode.ExclusiveControl, MediaCaptureSharingMode.SharedReadOnly }) {
+    foreach (var sharing in ways) {
       var capture = new MediaCapture();
       try {
         Wait(capture.InitializeAsync(new MediaCaptureInitializationSettings {
@@ -91,7 +109,7 @@ static class Camera {
       }
     }
     Log.Write("a câmera não abriu", why);
-    throw new Hands.Refusal("Não consegui abrir a câmera. Outro programa pode estar usando.");
+    throw new Hands.Refusal(Busy);
   }
 
   /// <summary>Perto de 1280x720: dá para ler um rótulo, e a foto continua leve.</summary>
@@ -108,7 +126,7 @@ static class Camera {
     Frame best = null;
     using (var reader = Wait(capture.CreateFrameReaderAsync(source, MediaEncodingSubtypes.Bgra8), 5000)) {
       reader.AcquisitionMode = MediaFrameReaderAcquisitionMode.Realtime;
-      if (Wait(reader.StartAsync(), 5000) != MediaFrameReaderStartStatus.Success) throw new Hands.Refusal("Não consegui abrir a câmera. Outro programa pode estar usando.");
+      if (Wait(reader.StartAsync(), 5000) != MediaFrameReaderStartStatus.Success) throw new Hands.Refusal(Busy);
       try {
         var clock = Stopwatch.StartNew();
         long first = -1, ready = -1, checkedAt = 0;
@@ -163,12 +181,12 @@ static class Camera {
     }
   }
 
-  static T Wait<T>(IAsyncOperation<T> operation, int ms) {
+  public static T Wait<T>(IAsyncOperation<T> operation, int ms) {
     Finish(operation, ms);
     return operation.GetResults();
   }
 
-  static void Wait(IAsyncAction action, int ms) {
+  public static void Wait(IAsyncAction action, int ms) {
     Finish(action, ms);
     action.GetResults();
   }

@@ -91,6 +91,8 @@ const KINDS: [RegExp, FileKind | null][] = [
   [/^(musicas?|audios?)$/, 'musica'],
 ]
 const FILE_WORD = 'arquivos?|pastas?|pdfs?|planilhas?|excel|documentos?|docs?|word|apresentac(?:ao|oes)|slides?|power ?point|fotos?|imagens|imagem|prints?|videos?|musicas?|audios?'
+/** "Uma planilha" ou "um programa" é do computador; o resto que alguém quer abrir é um negócio. */
+const PLAN_TO_OPEN = new RegExp(`^(?:abrir|montar) (?:(?:o |a )?(?:meu|minha) propri[oa]|uma?) (?!(?:site|pagina|programa|aplicativo|app|jogo|${FILE_WORD}|aba|janela|calculadora|bloco de notas|navegador)\\b)`)
 const FOLDER = '(?:area de trabalho|desktop|documentos|downloads?|imagens|fotos|videos|musicas)'
 const kindOf = (word: string): FileKind | null => KINDS.find(([re]) => re.test(word))?.[1] ?? null
 
@@ -461,8 +463,12 @@ export function core(text: string, o: OrderOptions): Piece | null {
   // Numa conversa, "abrir uma loja" conta um plano; quem pede diz "abre" ou "pode abrir".
   if (!o.quick && asking === p && /^\p{L}{2,}[aei]r\b/u.test(p.plain)) return null
   p = asking
-  // "Quero abrir uma cafeteria" é a ideia de alguém, não um pedido ao computador.
-  if (o.quick) p = without(p, WANTING)
+  if (o.quick) {
+    const wanted = without(p, WANTING)
+    // "Quero abrir uma cafeteria" é a ideia de alguém, não um pedido ao computador.
+    if (wanted !== p && PLAN_TO_OPEN.test(wanted.plain)) return null
+    p = wanted
+  }
   p = without(p, /^me (?=mostra|fala|diz|abre|acha|procura|encontra)/)
   return p
 }

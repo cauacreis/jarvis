@@ -39,7 +39,11 @@ class Link {
   }
 
   public void Send(params object[] pairs) {
-    Put(new Outgoing { Data = Encoding.UTF8.GetBytes(Json.Write(Json.Object(pairs))), Text = true });
+    Send(Json.Object(pairs));
+  }
+
+  public void Send(Dictionary<string, object> message) {
+    Put(new Outgoing { Data = Encoding.UTF8.GetBytes(Json.Write(message)), Text = true });
   }
 
   public void SendSound(byte[] pcm) {

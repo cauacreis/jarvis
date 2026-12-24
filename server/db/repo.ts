@@ -104,6 +104,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voice: { voice: 'javert', speed: 1, mode: 'maos-livres' },
   hands: 'livre',
   camera: true,
+  gestures: { on: false, when: 'sempre', orders: {} },
   speakReminders: true,
   companion: { answerByName: false, sensitivity: 'normal', hotkey: 'Ctrl+Alt+J' },
   setupDone: false,
