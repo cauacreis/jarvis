@@ -16,9 +16,12 @@ import {
 } from 'lucide-vue-next'
 import { api } from '@/api'
 import type { Clip } from '@/audio'
+import type { Photo } from '@/camera'
 import CallPanel from '@/components/CallPanel.vue'
 import { call, endCall, startCall } from '@/call'
 import type { DepthChoice, QuickAction } from '@shared/types'
+import ActionConfirm from '@/components/ActionConfirm.vue'
+import ActionList from '@/components/ActionList.vue'
 import ChatComposer from '@/components/ChatComposer.vue'
 import ChatMessage from '@/components/ChatMessage.vue'
 import ConsensusView from '@/components/ConsensusView.vue'
@@ -63,7 +66,10 @@ const reply = computed(() => (stream.value?.kind === 'reply' ? stream.value : nu
 const concluding = computed(() => (stream.value?.kind === 'conclude' ? stream.value : null))
 const busy = computed(() => isBusy(props.id))
 const concluded = computed(() => session.value?.status === 'concluida')
-const isIdea = computed(() => session.value?.kind === 'ideia')
+/** Os pedidos rápidos não são uma ideia em discussão: nada de dossiê nem de encerramento. */
+const quick = computed(() => session.value?.quick ?? false)
+const isIdea = computed(() => session.value?.kind === 'ideia' && !quick.value)
+const questions = computed(() => store.status?.confirmations.filter((c) => c.sessionId === props.id) ?? [])
 const ready = computed(() => canChat())
 
 const loading = ref(!detail.value)
@@ -91,6 +97,7 @@ const hasDocument = computed(() => !!detail.value?.document || !!concluding.valu
 
 const placeholder = computed(() => {
   if (!ready.value) return `${assistantName.value} ainda não pode conversar`
+  if (quick.value) return 'Abre o Spotify, acha o contrato em PDF, aumenta o volume'
   if (session.value?.kind === 'apresentacao') return 'Responda do seu jeito'
   return messages.value.length ? 'Responda, discorde ou peça outra coisa' : 'Conte a ideia do jeito que ela está na sua cabeça'
 })
@@ -106,7 +113,14 @@ function toBottom(smooth = false) {
   if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? 'smooth' : 'auto' })
 }
 watch(
-  () => [messages.value.length, reply.value?.content.length ?? 0, reply.value?.thinking.length ?? 0, concluding.value?.content.length ?? 0],
+  () => [
+    messages.value.length,
+    reply.value?.content.length ?? 0,
+    reply.value?.thinking.length ?? 0,
+    reply.value?.actions.length ?? 0,
+    questions.value.length,
+    concluding.value?.content.length ?? 0,
+  ],
   () => {
     if (stuck.value) void nextTick(() => toBottom())
   },
@@ -148,13 +162,13 @@ function jump(seq: number) {
 
 // Conversa
 
-function onSubmit(payload: { content: string; depth: DepthChoice }) {
+function onSubmit(payload: { content: string; depth: DepthChoice; photo: Photo | null }) {
   stuck.value = true
   void sendMessage(props.id, payload)
 }
-function onAudio(clip: Clip, depth: DepthChoice) {
+function onAudio(clip: Clip, depth: DepthChoice, photo: Photo | null) {
   stuck.value = true
-  void sendClip(props.id, clip, depth)
+  void sendClip(props.id, clip, depth, photo)
 }
 function onAction(action: QuickAction, depth: DepthChoice) {
   stuck.value = true
@@ -266,12 +280,14 @@ const menu = computed<MenuItem[]>(() => {
       },
     })
   }
-  if (session.value?.status === 'arquivada') {
+  if (quick.value) {
+    // Existe uma só, sempre no mesmo lugar: o que dá para fazer é limpar.
+  } else if (session.value?.status === 'arquivada') {
     items.push({ label: 'Desarquivar', icon: ArchiveRestore, run: () => void archive('ativa') })
   } else if (session.value?.status === 'ativa') {
     items.push({ label: 'Arquivar', icon: Archive, run: () => void archive('arquivada') })
   }
-  items.push({ label: 'Excluir', icon: Trash2, danger: true, run: () => void remove() })
+  items.push({ label: quick.value ? 'Limpar tudo' : 'Excluir', icon: Trash2, danger: true, run: () => void remove() })
   return items
 })
 
@@ -285,12 +301,21 @@ async function archive(status: 'ativa' | 'arquivada') {
 }
 
 async function remove() {
-  const ok = await confirmDialog({
-    title: 'Excluir esta sessão?',
-    body: `"${title.value}" some com a conversa, o dossiê e o documento. Não dá para desfazer, a não ser por uma cópia de segurança.`,
-    confirmLabel: 'Excluir',
-    danger: true,
-  })
+  const ok = await confirmDialog(
+    quick.value
+      ? {
+          title: 'Limpar os pedidos rápidos?',
+          body: 'A lista do que você pediu some. O que foi feito no computador continua feito.',
+          confirmLabel: 'Limpar',
+          danger: true,
+        }
+      : {
+          title: 'Excluir esta sessão?',
+          body: `"${title.value}" some com a conversa, o dossiê e o documento. Não dá para desfazer, a não ser por uma cópia de segurança.`,
+          confirmLabel: 'Excluir',
+          danger: true,
+        },
+  )
   if (!ok) return
   try {
     const back = project.value ? `/p/${project.value.id}` : '/'
@@ -374,6 +399,7 @@ watch(
             @keydown.esc.stop.prevent="editingTitle = false"
             @blur="saveTitle"
           />
+          <h1 v-else-if="quick" class="min-w-0 truncate px-1 text-[15px] font-medium">{{ title }}</h1>
           <button
             v-else
             type="button"
@@ -424,7 +450,7 @@ watch(
             Ligar
           </button>
           <button
-            v-if="session && !concluded && messages.length"
+            v-if="session && !quick && !concluded && messages.length"
             type="button"
             class="btn btn-secondary btn-sm"
             :disabled="busy || inCall"
@@ -455,8 +481,12 @@ watch(
         <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto" @scroll.passive="onScroll">
           <ConsensusView v-if="view === 'documento'" :session-id="id" :document="detail.document" :stream="concluding" />
           <div v-else class="mx-auto flex max-w-[46rem] flex-col gap-6 px-6 py-8">
-            <p v-if="!messages.length && !reply" class="text-[14px] text-fg-3">
-              Comece contando a ideia do jeito que ela está na sua cabeça.
+            <p v-if="!messages.length && !reply" class="max-w-[36rem] text-[14px] leading-[22px] text-fg-3">
+              <template v-if="quick">
+                Peça o que você quer que {{ assistantName }} faça no computador: abrir programas e sites, achar e ler arquivos, mexer no volume, digitar
+                numa janela, olhar algo que você mostra na câmera. Antes do que não tem volta, ele pergunta.
+              </template>
+              <template v-else>Comece contando a ideia do jeito que ela está na sua cabeça.</template>
             </p>
             <ChatMessage
               v-for="message in messages"
@@ -484,8 +514,14 @@ watch(
                 :live="!reply.content && !reply.error"
                 :started-at="reply.startedAt"
               />
+              <ActionList v-if="reply.actions.length" :actions="reply.actions" :said="reply.content" />
               <MarkdownText v-if="reply.content" :text="reply.content" />
-              <ReplyPending v-else-if="!reply.thinking && !reply.error" :notice="reply.notice" :started-at="reply.startedAt" />
+              <ReplyPending
+                v-else-if="!reply.thinking && !reply.error && !questions.length && !reply.actions.some((a) => a.state === 'fazendo')"
+                :notice="reply.notice"
+                :started-at="reply.startedAt"
+                :photo="!!messages.findLast((m) => m.role === 'user')?.image"
+              />
               <div v-if="reply.error" class="mt-3 flex flex-wrap items-start gap-3 rounded-xl border hairline bg-card px-4 py-3" role="alert">
                 <CircleAlert :size="16" :stroke-width="1.5" class="mt-0.5 shrink-0 text-bad" />
                 <p class="min-w-[200px] flex-1 text-[14px] leading-5">{{ reply.error }}</p>
@@ -497,12 +533,13 @@ watch(
             </article>
             <p v-else-if="store.elsewhere[id]" class="flex items-center gap-2 text-[13px] text-fg-3">
               <span class="ponto-vivo size-1.5 rounded-full bg-accent" />
-              {{ assistantName }} está respondendo em outra janela.
+              {{ quick ? `${assistantName} está atendendo` : `${assistantName} está respondendo em outra janela` }}
             </p>
             <div v-else-if="unanswered && !concluded && ready" class="flex items-center gap-3 text-[13px] text-fg-3">
               Esta mensagem ficou sem resposta.
               <button type="button" class="btn btn-secondary btn-xs" @click="onRegenerate">Responder</button>
             </div>
+            <ActionConfirm v-for="question in questions" :key="question.id" :request="question" />
           </div>
         </div>
 
@@ -528,7 +565,7 @@ watch(
               v-else-if="session"
               :draft-key="id"
               :session-id="id"
-              :kind="session.kind"
+              :kind="quick ? null : session.kind"
               :busy="busy"
               :disabled="!ready"
               :placeholder="placeholder"

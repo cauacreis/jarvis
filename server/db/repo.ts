@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite'
 import {
   DEFAULT_ASSISTANT_NAME,
   VOICES,
+  type ActionRecord,
   type AudioMime,
   type ConsensusDocument,
   type Depth,
@@ -9,6 +10,7 @@ import {
   type ExportedSession,
   type Message,
   type MessageAudio,
+  type MessageImage,
   type MessageVia,
   type Phase,
   type Project,
@@ -16,11 +18,15 @@ import {
   type ProfileKind,
   type ProfileStatus,
   type QuickAction,
+  type Reminder,
+  type ReminderKind,
+  type Repeat,
   type Session,
   type SessionKind,
   type SessionStatus,
   type Settings,
 } from '../../shared/types'
+import { readRepeat } from '../../shared/calendario'
 import { emptyDossier, normalizeDossierShape } from '../jarvis/dossier'
 
 type Row = Record<string, unknown>
@@ -53,6 +59,33 @@ function foldSql(column: string): string {
 
 type Value = string | number | null
 
+/** Uma repetição estragada no banco vira um lembrete de uma vez só, em vez de derrubar a lista. */
+function toReminder(r: Row): Reminder[] {
+  if (Number.isNaN(Date.parse(r.due_at as string))) return []
+  return [
+    {
+      id: r.id as string,
+      kind: r.kind as ReminderKind,
+      text: r.text as string,
+      dueAt: r.due_at as string,
+      snoozedTo: (r.snoozed_to as string | null) ?? null,
+      repeat: savedRepeat(r.repeat as string | null),
+      rangAt: (r.rang_at as string | null) ?? null,
+      doneAt: (r.done_at as string | null) ?? null,
+      sessionId: (r.session_id as string | null) ?? null,
+      createdAt: r.created_at as string,
+    },
+  ]
+}
+
+function savedRepeat(json: string | null): Repeat | null {
+  try {
+    return json ? readRepeat(JSON.parse(json)) : null
+  } catch {
+    return null
+  }
+}
+
 /** Monta "coluna = ?" só com os campos presentes no patch. */
 function assignments(fields: [column: string, value: Value | undefined][]): { sql: string; values: Value[] } {
   const present = fields.filter((field): field is [string, Value] => field[1] !== undefined)
@@ -62,11 +95,17 @@ const now = () => new Date().toISOString()
 
 export const DEFAULT_SETTINGS: Settings = {
   model: null,
+  localModel: null,
+  outsideAddress: '',
   numCtx: 8192,
   userName: '',
   assistantName: DEFAULT_ASSISTANT_NAME,
   speed: null,
   voice: { voice: 'javert', speed: 1, mode: 'maos-livres' },
+  hands: 'livre',
+  camera: true,
+  speakReminders: true,
+  companion: { answerByName: false, sensitivity: 'normal', hotkey: 'Ctrl+Alt+J' },
   setupDone: false,
   tuned: null,
 }
@@ -76,7 +115,7 @@ export interface SessionRow extends Session {
   profileSeq: number
 }
 
-const SESSION_COLUMNS = `s.id, s.project_id, s.kind, s.title, s.title_locked, s.status, s.phase, s.profile_seq, s.created_at, s.updated_at,
+const SESSION_COLUMNS = `s.id, s.project_id, s.kind, s.title, s.title_locked, s.status, s.phase, s.quick, s.profile_seq, s.created_at, s.updated_at,
   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count`
 
 function toSession(r: Row): SessionRow {
@@ -88,6 +127,7 @@ function toSession(r: Row): SessionRow {
     titleLocked: r.title_locked === 1,
     status: r.status as SessionStatus,
     phase: r.phase as Phase,
+    quick: r.quick === 1,
     profileSeq: Number(r.profile_seq ?? 0),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
@@ -112,12 +152,34 @@ export function publicSession(s: SessionRow): Session {
 }
 
 /** As mensagens com os dados do áudio, sem o som, que é grande e só vai para quem toca. */
-const MESSAGES = `SELECT m.*, a.duration_ms AS audio_ms, a.peaks AS audio_peaks
-  FROM messages m LEFT JOIN audios a ON a.message_id = m.id`
+const MESSAGES = `SELECT m.*, a.duration_ms AS audio_ms, a.peaks AS audio_peaks,
+    i.width AS image_width, i.height AS image_height, i.camera AS image_camera
+  FROM messages m LEFT JOIN audios a ON a.message_id = m.id LEFT JOIN images i ON i.message_id = m.id`
 
 function toAudio(r: Row): MessageAudio | null {
   if (typeof r.audio_ms !== 'number') return null
   return { durationMs: r.audio_ms, peaks: String(r.audio_peaks ?? '').split(',').filter(Boolean).map(Number) }
+}
+
+function toImage(r: Row): MessageImage | null {
+  if (typeof r.image_width !== 'number') return null
+  return { width: r.image_width, height: Number(r.image_height), camera: r.image_camera === 1 }
+}
+
+/** Uma foto como o banco a guarda: a inteira, a pequena e o que está escrito nela. */
+export interface StoredImage extends MessageImage {
+  written: string
+  small: Uint8Array
+  data: Uint8Array
+}
+
+function toActions(value: unknown): ActionRecord[] | null {
+  if (typeof value !== 'string') return null
+  try {
+    return JSON.parse(value) as ActionRecord[]
+  } catch {
+    return null
+  }
 }
 
 function toMessage(r: Row): Message {
@@ -137,6 +199,8 @@ function toMessage(r: Row): Message {
     interrupted: r.interrupted === 1,
     via: (r.via as MessageVia | null) ?? 'texto',
     audio: toAudio(r),
+    image: toImage(r),
+    actions: toActions(r.actions),
     rating: Number(r.rating) as Message['rating'],
     correction: (r.correction as string | null) ?? null,
     createdAt: r.created_at as string,
@@ -178,6 +242,7 @@ export interface NewMessage {
   durationMs?: number | null
   interrupted?: boolean
   via?: MessageVia
+  actions?: ActionRecord[] | null
 }
 
 export class Repo {
@@ -240,9 +305,18 @@ export class Repo {
     return rows.map(toSession)
   }
 
-  /** Todas as sessões, da mais antiga para a mais nova, sem o limite da lista da tela. */
+  /** Todas as conversas, da mais antiga para a mais nova, sem o limite da lista da tela. Pedidos rápidos ficam de fora. */
   listAllSessions(): SessionRow[] {
-    return (this.db.query(`SELECT ${SESSION_COLUMNS} FROM sessions s ORDER BY s.created_at`).all() as Row[]).map(toSession)
+    return (this.db.query(`SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.quick = 0 ORDER BY s.created_at`).all() as Row[]).map(toSession)
+  }
+
+  /** A conversa dos pedidos rápidos, que nasce na primeira vez. */
+  quickSession(): SessionRow {
+    const row = this.db.query(`SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.quick = 1 LIMIT 1`).get() as Row | null
+    if (row) return toSession(row)
+    const { id } = this.createSession('ideia', 'Pedidos rápidos', true)
+    this.db.query('UPDATE sessions SET quick = 1 WHERE id = ?').run(id)
+    return this.getSession(id) as SessionRow
   }
 
   sessionIdsWithMessageCount(count: number): string[] {
@@ -262,12 +336,13 @@ export class Repo {
       .run(id, projectId, s.kind, title, s.titleLocked ? 1 : 0, s.status, s.phase, s.profileSeq, s.createdAt, s.updatedAt)
     const message = this.db.query(
       `INSERT INTO messages (id, session_id, seq, role, content, thinking, depth, action, model,
-         prompt_tokens, output_tokens, duration_ms, interrupted, rating, correction, via, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         prompt_tokens, output_tokens, duration_ms, interrupted, rating, correction, via, actions, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     for (const m of s.messages) {
+      const messageId = newId()
       message.run(
-        newId(),
+        messageId,
         id,
         m.seq,
         m.role,
@@ -283,8 +358,14 @@ export class Repo {
         m.rating,
         m.correction,
         m.via,
+        m.actions ? JSON.stringify(m.actions) : null,
         m.createdAt,
       )
+      if (m.image) {
+        // Só a versão pequena viaja: daqui em diante, ela é a foto.
+        const bytes = new Uint8Array(Buffer.from(m.image.data, 'base64'))
+        this.attachImage(this.insertImage({ ...m.image, small: bytes, data: bytes }), messageId)
+      }
     }
     this.saveDossier(id, s.dossier, s.dossierThroughSeq)
     const document = this.db.query("INSERT INTO documents (id, session_id, kind, content, created_at) VALUES (?, ?, 'consenso', ?, ?)")
@@ -384,6 +465,54 @@ export class Repo {
     return this.db.query('DELETE FROM projects WHERE id = ?').run(id).changes > 0
   }
 
+  // Lembretes
+
+  /** Os que ainda vão avisar ou esperam resposta. */
+  listReminders(): Reminder[] {
+    return (this.db.query('SELECT * FROM reminders WHERE done_at IS NULL').all() as Row[]).flatMap(toReminder)
+  }
+
+  /** Os já feitos, do mais recente para o mais antigo. */
+  listDoneReminders(limit: number): Reminder[] {
+    return (this.db.query('SELECT * FROM reminders WHERE done_at IS NOT NULL ORDER BY done_at DESC LIMIT ?').all(limit) as Row[]).flatMap(toReminder)
+  }
+
+  getReminder(id: string): Reminder | null {
+    const row = this.db.query('SELECT * FROM reminders WHERE id = ?').get(id) as Row | null
+    return (row && toReminder(row)[0]) ?? null
+  }
+
+  createReminder(r: Pick<Reminder, 'kind' | 'text' | 'dueAt' | 'repeat' | 'sessionId'>): Reminder {
+    const id = newId()
+    this.db
+      .query('INSERT INTO reminders (id, kind, text, due_at, repeat, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, r.kind, r.text, r.dueAt, r.repeat && JSON.stringify(r.repeat), r.sessionId, now())
+    return this.getReminder(id) as Reminder
+  }
+
+  updateReminder(id: string, patch: Partial<Omit<Reminder, 'id' | 'createdAt' | 'sessionId'>>): Reminder | null {
+    const { sql, values } = assignments([
+      ['kind', patch.kind],
+      ['text', patch.text],
+      ['due_at', patch.dueAt],
+      ['snoozed_to', patch.snoozedTo],
+      ['repeat', patch.repeat && JSON.stringify(patch.repeat)],
+      ['rang_at', patch.rangAt],
+      ['done_at', patch.doneAt],
+    ])
+    if (sql) this.db.query(`UPDATE reminders SET ${sql} WHERE id = ?`).run(...values, id)
+    return this.getReminder(id)
+  }
+
+  deleteReminder(id: string): boolean {
+    return this.db.query('DELETE FROM reminders WHERE id = ?').run(id).changes > 0
+  }
+
+  /** Lembrete feito há muito tempo não serve para mais nada. */
+  deleteOldReminders(before: Date) {
+    this.db.query('DELETE FROM reminders WHERE done_at < ?').run(before.toISOString())
+  }
+
   /** O dossiê das outras conversas do projeto, da mais recente para a mais antiga. */
   listProjectDossiers(projectId: string, exceptSessionId: string): { title: string; dossier: Dossier; personSeqs: Set<number> }[] {
     const rows = this.db
@@ -443,6 +572,45 @@ export class Repo {
     this.db.query('DELETE FROM audios WHERE message_id IS NULL AND created_at < ?').run(before.toISOString())
   }
 
+  // Fotos: entram sem mensagem, como os áudios, e passam a ser dela no envio.
+
+  insertImage(i: StoredImage): string {
+    const id = newId()
+    this.db
+      .query('INSERT INTO images (id, camera, width, height, written, created_at, small, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, i.camera ? 1 : 0, i.width, i.height, i.written, now(), i.small, i.data)
+    return id
+  }
+
+  /** A foto ainda espera por uma mensagem? */
+  hasPendingImage(imageId: string): boolean {
+    return this.db.query('SELECT 1 FROM images WHERE id = ? AND message_id IS NULL').get(imageId) !== null
+  }
+
+  /** A foto passa a ser desta fala. Cada fala tem uma só: a nova toma o lugar da anterior. */
+  attachImage(imageId: string, messageId: string) {
+    this.db.transaction(() => {
+      this.db.query('DELETE FROM images WHERE message_id = ? AND id != ?').run(messageId, imageId)
+      this.db.query('UPDATE images SET message_id = ? WHERE id = ? AND message_id IS NULL').run(messageId, imageId)
+    })()
+  }
+
+  /** O que o modelo vê, pelo id da foto ou da mensagem: a versão pequena, para um computador lento, ou a inteira. */
+  imageToSee(id: string, small: boolean): { bytes: Uint8Array; written: string } | null {
+    const row = this.db.query(`SELECT ${small ? 'small' : 'data'} AS bytes, written FROM images WHERE message_id = ?1 OR id = ?1`).get(id)
+    return row as { bytes: Uint8Array; written: string } | null
+  }
+
+  /** A pessoa desistiu da foto antes de enviar. */
+  deletePendingImage(imageId: string) {
+    this.db.query('DELETE FROM images WHERE id = ? AND message_id IS NULL').run(imageId)
+  }
+
+  /** Fotos tiradas ou escolhidas que nunca foram enviadas. */
+  deleteStaleImages(before: Date) {
+    this.db.query('DELETE FROM images WHERE message_id IS NULL AND created_at < ?').run(before.toISOString())
+  }
+
   nextSeq(sessionId: string): number {
     const row = this.db
       .query('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM messages WHERE session_id = ?')
@@ -455,8 +623,8 @@ export class Repo {
     this.db
       .query(
         `INSERT INTO messages (id, session_id, seq, role, content, thinking, depth, action, model,
-           prompt_tokens, output_tokens, duration_ms, interrupted, via, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           prompt_tokens, output_tokens, duration_ms, interrupted, via, actions, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -473,6 +641,7 @@ export class Repo {
         m.durationMs ?? null,
         m.interrupted ? 1 : 0,
         m.via ?? 'texto',
+        m.actions ? JSON.stringify(m.actions) : null,
         now(),
       )
     this.touchSession(m.sessionId)
@@ -488,6 +657,7 @@ export class Repo {
       rating?: -1 | 0 | 1
       correction?: string | null
       interrupted?: boolean
+      actions?: ActionRecord[] | null
     },
   ): Message | null {
     const { sql, values } = assignments([
@@ -497,6 +667,7 @@ export class Repo {
       ['action', patch.action],
       ['rating', patch.rating],
       ['correction', patch.correction],
+      ['actions', patch.actions && JSON.stringify(patch.actions)],
     ])
     if (sql) this.db.query(`UPDATE messages SET ${sql} WHERE id = ?`).run(...values, id)
     return this.getMessage(id)
@@ -519,9 +690,10 @@ export class Repo {
     })()
   }
 
+  /** Falas da pessoa que são conversa: pedido ao computador não conta. */
   countUserMessagesAfter(sessionId: string, seq: number): number {
     const row = this.db
-      .query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'user' AND seq > ?")
+      .query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND role = 'user' AND seq > ? AND actions IS NULL")
       .get(sessionId, seq) as { n: number }
     return row.n
   }

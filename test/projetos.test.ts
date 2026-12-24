@@ -149,6 +149,35 @@ describe('projetos', () => {
   })
 })
 
+describe('migração para os lembretes', () => {
+  test('o banco da versão 5 ganha a tabela, com cópia antes e sem perder nada', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'jarvis-migra-'))
+    try {
+      const file = join(dir, 'jarvis.db')
+      const old = new Database(file, { create: true, strict: true })
+      old.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+      for (const sql of MIGRATIONS.slice(0, 5)) old.exec(sql)
+      old.exec("INSERT INTO meta VALUES ('schema_version', '5')")
+      old.exec("INSERT INTO sessions (id, kind, title, created_at, updated_at) VALUES ('s1', 'ideia', 'Café', '2026-12-21', '2026-12-21')")
+      old.close()
+      expect(validateBackupFile(file)).toBeNull()
+
+      const db = openDatabase(file, join(dir, 'backups'))
+      const repo = new Repo(db)
+      expect(repo.listReminders()).toEqual([])
+      const reminder = repo.createReminder({ kind: 'lembrete', text: 'pagar a luz', dueAt: '2026-12-25T12:00:00.000Z', repeat: null, sessionId: 's1' })
+      expect(repo.listReminders()).toEqual([reminder])
+      // Apagar a conversa em que ele nasceu não apaga o lembrete.
+      repo.deleteSession('s1')
+      expect(repo.listReminders()).toEqual([{ ...reminder, sessionId: null }])
+      db.close()
+      expect(readdirSync(join(dir, 'backups')).some((n) => n.startsWith('antes-da-migracao-v5'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('migração para projetos e áudios', () => {
   test('um banco da versão anterior ganha as tabelas novas, com cópia antes e sem perder nada', () => {
     const dir = mkdtempSync(join(tmpdir(), 'jarvis-migra-'))
@@ -165,7 +194,7 @@ describe('migração para projetos e áudios', () => {
       expect(validateBackupFile(file)).toBeNull()
 
       const db = openDatabase(file, join(dir, 'backups'))
-      expect(schemaVersion(db)).toBe(3)
+      expect(schemaVersion(db)).toBe(MIGRATIONS.length)
       const repo = new Repo(db)
       expect(repo.getSession('s1')).toMatchObject({ title: 'Café', projectId: null, messageCount: 1 })
       expect(repo.listMessages('s1')[0]).toMatchObject({ content: 'Oi', via: 'voz', audio: null })

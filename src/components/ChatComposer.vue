@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowUp, Crosshair, MapPin, Mic, Microscope, Paperclip, Signpost, Square, Trash2 } from 'lucide-vue-next'
+import { ArrowUp, ArrowUpRight, Camera, Crosshair, MapPin, Mic, Microscope, Paperclip, Signpost, Square, Trash2, X } from 'lucide-vue-next'
 import { LIMITS, QUICK_ACTIONS, QUICK_ACTION_LABELS, type DepthChoice, type QuickAction, type SessionKind } from '@shared/types'
 import { AUDIO_ACCEPT, cancelRecording, finishRecording, looksLikeAudio, openClip, prepareListening, recording, startRecording, type Clip } from '@/audio'
+import { camera, closeCamera, IMAGE_ACCEPT, looksLikeImage, openCamera, openPhoto, snap, type Photo } from '@/camera'
 import { assistantName, preferredDepth, readAhead, store } from '@/store'
-import { offerVoiceInstall, toast, toastError } from '@/ui'
+import { offerEyes, offerVoiceInstall, toast, toastError } from '@/ui'
 import AudioPlayer from './AudioPlayer.vue'
+import CameraPreview from './CameraPreview.vue'
 import RecordingMeter from './RecordingMeter.vue'
 
 const props = withDefaults(
@@ -25,8 +27,8 @@ const props = withDefaults(
   { sessionId: null, projectId: null, kind: null, busy: false, disabled: false, placeholder: 'Escreva aqui', autofocus: false },
 )
 const emit = defineEmits<{
-  submit: [payload: { content: string; depth: DepthChoice }]
-  audio: [clip: Clip, depth: DepthChoice]
+  submit: [payload: { content: string; depth: DepthChoice; photo: Photo | null }]
+  audio: [clip: Clip, depth: DepthChoice, photo: Photo | null]
   action: [action: QuickAction, depth: DepthChoice]
   stop: []
 }>()
@@ -61,7 +63,9 @@ watch(depth, (value) => {
 })
 const thinking = computed(() => store.status?.thinking ?? false)
 const effectiveDepth = computed<DepthChoice>(() => (thinking.value ? depth.value : 'auto'))
-const canSend = computed(() => !props.busy && !props.disabled && text.value.trim().length > 0)
+const canSend = computed(
+  () => !props.busy && !props.disabled && !snapping.value && (text.value.trim().length > 0 || !!photo.value || (cameraHere.value && camera.phase === 'aberta')),
+)
 
 function autosize() {
   const el = area.value
@@ -76,12 +80,97 @@ watch(text, (value) => {
 
 /** Quem põe o cursor aqui vai escrever: o modelo já adianta a leitura. */
 function prepare() {
-  if (!props.disabled && !props.busy) readAhead(props.sessionId, props.projectId)
+  // Com a câmera aberta, o que falta ler é a foto.
+  if (!props.disabled && !props.busy && !cameraHere.value) readAhead(props.sessionId, props.projectId, photoId.value)
+}
+
+const router = useRouter()
+
+// Foto: da câmera, de um arquivo, colada ou solta na caixa. Segue junto com o texto ou com o áudio.
+
+const photo = computed(() => store.photos[props.draftKey] ?? null)
+const photoId = ref<string | null>(null)
+const cameraHere = computed(() => camera.key === props.draftKey)
+const snapping = ref(false)
+
+async function eyesReady(): Promise<boolean> {
+  if (store.status?.eyes) return true
+  if (await offerEyes()) void router.push('/ajustes')
+  return false
+}
+
+async function showCamera() {
+  if (!canAttach.value || !(await eyesReady())) return
+  dropPhoto()
+  void nextTick(() => area.value?.focus())
+  try {
+    await openCamera(props.draftKey)
+  } catch (error) {
+    toastError(error)
+  }
+}
+
+/** Tira a foto e fecha a câmera. */
+async function takePhoto(): Promise<boolean> {
+  snapping.value = true
+  try {
+    usePhoto(await snap())
+    return true
+  } catch (error) {
+    toastError(error)
+    return false
+  } finally {
+    closeCamera(props.draftKey)
+    snapping.value = false
+  }
+}
+
+/** O envio começa já: quando a pergunta sair, a foto provavelmente já foi lida. */
+function usePhoto(next: Photo) {
+  dropPhoto()
+  store.photos[props.draftKey] = next
+  next.send().then((id) => {
+    if (photo.value !== next) return
+    photoId.value = id
+    prepare()
+  }, toastError)
+  void nextTick(() => area.value?.focus())
+}
+
+function dropPhoto() {
+  photo.value?.drop()
+  forgetPhoto()
+}
+
+/** A foto saiu da caixa: foi com a mensagem, ou a pessoa desistiu dela. */
+function forgetPhoto(): Photo | null {
+  const current = photo.value
+  delete store.photos[props.draftKey]
+  photoId.value = null
+  return current
+}
+
+async function attachPhoto(file: File) {
+  if (!canAttach.value || !(await eyesReady())) return
+  closeCamera(props.draftKey)
+  try {
+    usePhoto(await openPhoto(file))
+  } catch (error) {
+    toastError(error)
+  }
+}
+
+function onPaste(event: ClipboardEvent) {
+  const data = event.clipboardData
+  const file = [...(data?.files ?? [])].find(looksLikeImage)
+  // Um trecho copiado do Word ou do Excel traz também a figura dele: vale o texto.
+  if (!file || data?.types.includes('text/plain')) return
+  event.preventDefault()
+  void attachPhoto(file)
 }
 
 // Áudio: gravar aqui, escolher um arquivo ou soltar um na caixa.
 
-const router = useRouter()
 const fileInput = ref<HTMLInputElement | null>(null)
 const sendButton = ref<HTMLButtonElement | null>(null)
 const opening = ref(false)
@@ -90,7 +179,7 @@ const recordingHere = computed(() => recording.key === props.draftKey)
 const clip = computed(() => store.clips[props.draftKey] ?? null)
 const typing = computed(() => !recordingHere.value && !clip.value && !opening.value)
 const canAttach = computed(() => !props.disabled && !props.busy && typing.value && recording.phase === 'parada')
-const canSendAudio = computed(() => !props.busy && (recordingHere.value ? recording.phase === 'gravando' : !!clip.value))
+const canSendAudio = computed(() => !props.busy && !snapping.value && (recordingHere.value ? recording.phase === 'gravando' : !!clip.value))
 
 async function voiceReady(): Promise<boolean> {
   if (store.status?.voiceInstalled) return true
@@ -100,6 +189,7 @@ async function voiceReady(): Promise<boolean> {
 
 async function record() {
   if (!canAttach.value || !(await voiceReady())) return
+  if (cameraHere.value && !(await takePhoto())) return
   prepare()
   try {
     await startRecording(props.draftKey, () => {
@@ -126,11 +216,13 @@ async function keepRecording() {
 
 async function sendAudio() {
   if (!canSendAudio.value) return
+  // O áudio pode ter vindo de um arquivo, com a câmera ainda aberta.
+  if (cameraHere.value && !(await takePhoto())) return
   try {
     const ready = recordingHere.value ? await finishRecording() : clip.value
     if (!ready) return
     delete store.clips[props.draftKey]
-    emit('audio', ready, effectiveDepth.value)
+    emit('audio', ready, effectiveDepth.value, forgetPhoto())
   } catch (error) {
     toastError(error)
   }
@@ -159,7 +251,9 @@ async function attach(file: File | undefined) {
 
 function onFile(event: Event) {
   const input = event.target as HTMLInputElement
-  void attach(input.files?.[0])
+  const file = input.files?.[0]
+  if (file && looksLikeImage(file)) void attachPhoto(file)
+  else void attach(file)
   input.value = ''
 }
 
@@ -176,23 +270,27 @@ function onDrop(event: DragEvent) {
   const file = event.dataTransfer?.files[0]
   if (!file || !canAttach.value) return
   event.preventDefault()
-  if (looksLikeAudio(file)) void attach(file)
-  else toast('Por enquanto, só dá para enviar áudio.', 'erro')
+  if (looksLikeImage(file)) void attachPhoto(file)
+  else if (looksLikeAudio(file)) void attach(file)
+  else toast('Aqui dá para enviar foto ou áudio. Para outro arquivo, diga o nome dele e peça para ler.', 'erro')
 }
 
-/** Gravando, o Esc para sem apagar: descartar é só no botão. */
-function onRecordingKey(event: KeyboardEvent) {
-  if (!recordingHere.value || event.key !== 'Escape') return
+/** Gravando, o Esc para sem apagar: descartar é só no botão. Com a câmera aberta, ele a fecha. */
+function onEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !(recordingHere.value || cameraHere.value)) return
   event.preventDefault()
   event.stopPropagation()
-  void keepRecording()
+  if (recordingHere.value) void keepRecording()
+  else closeCamera(props.draftKey)
 }
 
-function submit() {
+async function submit() {
   if (!canSend.value) return
+  // Com a câmera aberta, enviar já tira a foto.
+  if (cameraHere.value && !(await takePhoto())) return
   const content = text.value.trim()
   text.value = ''
-  emit('submit', { content, depth: effectiveDepth.value })
+  emit('submit', { content, depth: effectiveDepth.value, photo: forgetPhoto() })
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -210,10 +308,11 @@ function runAction(action: QuickAction) {
 onMounted(() => {
   autosize()
   if (props.autofocus && !props.disabled) area.value?.focus()
-  window.addEventListener('keydown', onRecordingKey, true)
+  window.addEventListener('keydown', onEscape, true)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onRecordingKey, true)
+  window.removeEventListener('keydown', onEscape, true)
+  closeCamera(props.draftKey)
   // Saiu da conversa gravando: o que já foi dito fica guardado na caixa dela.
   if (recordingHere.value) void keepRecording()
 })
@@ -246,8 +345,32 @@ defineExpose({ focus: () => area.value?.focus() })
       @drop="onDrop"
     >
       <p v-if="dropping" class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-card text-[14px] text-fg-2">
-        Solte o áudio aqui
+        Solte a foto ou o áudio aqui
       </p>
+      <div v-if="cameraHere" class="flex flex-wrap items-end gap-2 p-2 pb-0">
+        <CameraPreview class="w-full max-w-[400px]" />
+        <div class="flex gap-1 @[540px]:flex-col @[540px]:items-start">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="camera.phase !== 'aberta' || snapping" @click="takePhoto">
+            <Camera :size="16" :stroke-width="1.5" />
+            Tirar foto
+          </button>
+          <button type="button" class="btn btn-quiet btn-sm" title="Fechar a câmera (Esc)" @click="closeCamera(draftKey)">Fechar</button>
+        </div>
+      </div>
+      <div v-else-if="photo" class="flex p-2 pb-0">
+        <div class="relative">
+          <img :src="photo.url" :width="photo.width" :height="photo.height" alt="A foto que vai junto" class="block h-24 w-auto rounded-lg" />
+          <button
+            type="button"
+            class="btn btn-icon-sm absolute right-1 top-1 bg-black/60 text-white hover:bg-black/80"
+            aria-label="Tirar a foto da mensagem"
+            title="Tirar a foto da mensagem"
+            @click="dropPhoto"
+          >
+            <X :size="16" :stroke-width="1.5" />
+          </button>
+        </div>
+      </div>
       <RecordingMeter v-if="recordingHere" />
       <p v-else-if="opening" class="flex h-[52px] items-center px-4 text-[14px] text-fg-3" role="status">Abrindo o áudio</p>
       <div v-else-if="clip" class="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 pt-2">
@@ -261,10 +384,11 @@ defineExpose({ focus: () => area.value?.focus() })
         ref="area"
         v-model="text"
         rows="1"
-        class="block max-h-[40vh] w-full resize-none bg-transparent px-4 pb-2 pt-3.5 text-[15px] leading-6 outline-none disabled:opacity-60"
-        :placeholder="placeholder"
+        class="block max-h-[40vh] w-full resize-none bg-transparent px-4 pb-2 pt-3.5 text-[15px] leading-6 outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap disabled:opacity-60"
+        :placeholder="photo || cameraHere ? 'O que você quer saber sobre isso?' : placeholder"
         :disabled="disabled"
         :maxlength="LIMITS.message"
+        @paste="onPaste"
         @keydown="onKeydown"
         @focus="prepare"
       />
@@ -284,15 +408,34 @@ defineExpose({ focus: () => area.value?.focus() })
           <button
             type="button"
             class="btn btn-quiet btn-icon"
-            aria-label="Enviar um arquivo de áudio"
-            title="Enviar um arquivo de áudio"
+            aria-label="Enviar uma foto ou um áudio"
+            title="Enviar uma foto ou um áudio"
             :disabled="!canAttach"
             @click="fileInput?.click()"
           >
             <Paperclip :size="16" :stroke-width="1.5" />
           </button>
-          <input ref="fileInput" type="file" class="hidden" :accept="AUDIO_ACCEPT" @change="onFile" />
-          <p class="hidden pl-1 text-[12px] text-fg-3 @[620px]:block">
+          <input ref="fileInput" type="file" class="hidden" :accept="`${IMAGE_ACCEPT},${AUDIO_ACCEPT}`" @change="onFile" />
+          <button
+            type="button"
+            class="btn btn-quiet btn-icon"
+            aria-label="Mostrar na câmera"
+            title="Mostrar na câmera"
+            :disabled="!canAttach || cameraHere"
+            @click="showCamera"
+          >
+            <Camera :size="16" :stroke-width="1.5" />
+          </button>
+          <RouterLink
+            v-if="store.status?.outside"
+            to="/ajustes"
+            class="flex min-w-0 items-center gap-1 rounded-md px-1 text-[12px] text-accent-ink hover:underline"
+            :title="`O que você enviar vai para a ${store.status.outside}. Dá para trocar em Ajustes.`"
+          >
+            <ArrowUpRight :size="14" :stroke-width="1.5" class="shrink-0" />
+            <span class="truncate"><span class="hidden @[400px]:inline">Vai para a </span>{{ store.status.outside }}</span>
+          </RouterLink>
+          <p v-else class="hidden pl-1 text-[12px] text-fg-3 @[620px]:block">
             <kbd class="keycap">Enter</kbd> envia
             <span class="mx-1">·</span>
             <kbd class="keycap">Shift</kbd> <kbd class="keycap">Enter</kbd> quebra a linha

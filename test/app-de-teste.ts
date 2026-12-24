@@ -1,15 +1,17 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createApp } from '../server/app'
+import { createApp, type AppDeps } from '../server/app'
 import { loadConfig } from '../server/config'
+import { memoryKeys } from '../server/llm/chaves'
 import type { VoiceService } from '../server/voz/servico'
 import { FAKE_MODEL, startFakeOllama } from './fake-ollama'
+import { noHands } from './maos-de-mentira'
 
 // Um JARVIS inteiro para os testes: banco numa pasta temporária, Ollama falso e, se o teste
 // pedir, uma voz de mentira.
 
-export function startTestApp(port: number, voice?: Partial<VoiceService>) {
+export function startTestApp(port: number, voice?: Partial<VoiceService>, deps: AppDeps = {}) {
   const fake = startFakeOllama()
   const dir = mkdtempSync(join(tmpdir(), 'jarvis-app-'))
   const base = `http://127.0.0.1:${port}`
@@ -20,7 +22,14 @@ export function startTestApp(port: number, voice?: Partial<VoiceService>) {
     JARVIS_VOZ_DIR: join(dir, 'voz-vazia'),
     JARVIS_ESPERA_DOSSIE_MS: '0',
   })
-  const app = createApp(config, () => {}, voice ? { voice: voice as VoiceService } : {})
+  const logs: string[] = []
+  const app = createApp(config, (message) => void logs.push(message), {
+    keys: memoryKeys(),
+    // Sem isto, um teste abriria programas e mudaria o volume deste computador.
+    hands: noHands,
+    ...(voice ? { voice: voice as VoiceService } : {}),
+    ...deps,
+  })
 
   async function send(method: string, path: string, body?: string | Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}): Promise<Response> {
     const res = await app.fetch(new Request(base + path, { method, headers: { host: `127.0.0.1:${port}`, origin: base, ...headers }, body }))
@@ -40,6 +49,8 @@ export function startTestApp(port: number, voice?: Partial<VoiceService>) {
     app,
     fake,
     dir,
+    /** O que o servidor registrou, sem os detalhes do erro. */
+    logs,
     send,
     request,
     json,

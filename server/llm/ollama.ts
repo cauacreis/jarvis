@@ -1,57 +1,12 @@
+import { isAbortError, ModelError, type ChatChunk, type ChatMessage, type ChatModel, type ChatRequest, type ModelDetails, type ToolCall } from './modelo'
 import { readNdjson } from './ndjson'
 
-/** Erro vindo do Ollama, com uma mensagem que pode ir para a tela. */
-export class OllamaError extends Error {
-  constructor(
-    readonly userMessage: string,
-    readonly status: number | null = null,
-    readonly unavailable = false,
-  ) {
-    super(userMessage)
-  }
-}
-
-export function isAbortError(error: unknown): boolean {
-  return (
-    !!error && typeof error === 'object' && 'name' in error && (error.name === 'AbortError' || error.name === 'TimeoutError')
-  )
-}
-
-export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant'
-  content: string
-}
-
-export interface ChatRequest {
-  model: string
-  messages: ChatMessage[]
-  think?: boolean | string
-  format?: unknown
-  options?: Record<string, unknown>
-  keepAlive?: string
-  signal?: AbortSignal
-}
-
-export interface ChatChunk {
-  thinking: string
-  content: string
-  done: boolean
-  doneReason: string | null
-  promptEvalCount: number | null
-  evalCount: number | null
-  /** Durações em nanossegundos, só na última linha. */
-  promptEvalDuration: number | null
-  evalDuration: number | null
-  loadDuration: number | null
-}
-
-export interface ModelDetails {
-  capabilities: string[]
-  thinkingValues: (boolean | string)[] | null
-  contextLength: number | null
-  family: string | null
-  /** Número de especialistas num modelo MoE; null num modelo denso. */
-  experts: number | null
+/** "1.7B" vira 1.7, e "270M", 0.27. */
+function parseBillions(size: string | undefined): number | null {
+  const parts = /^([\d.]+)\s*([MB])$/i.exec(size?.trim() ?? '')
+  const value = Number(parts?.[1])
+  if (!parts || !value) return null
+  return parts[2]?.toUpperCase() === 'M' ? value / 1000 : value
 }
 
 export interface TagModel {
@@ -76,7 +31,7 @@ export interface PullProgress {
 }
 
 interface ChatLine {
-  message?: { content?: string; thinking?: string }
+  message?: { content?: string; thinking?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[] }
   done?: boolean
   done_reason?: string
   prompt_eval_count?: number
@@ -105,7 +60,20 @@ function friendly(status: number, raw: string): string {
   return raw ? `O Ollama recusou o pedido: ${raw}` : `O Ollama respondeu com erro ${status}.`
 }
 
-export class Ollama {
+/** As mensagens como o Ollama as quer: as ações pedidas e o resultado de cada uma. */
+function toOllama(m: ChatMessage) {
+  return {
+    role: m.role,
+    content: m.content,
+    ...(m.images?.length ? { images: m.images } : {}),
+    ...(m.toolCalls ? { tool_calls: m.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.args } })) } : {}),
+    ...(m.role === 'tool' ? { tool_name: m.toolName } : {}),
+  }
+}
+
+let calls = 0
+
+export class Ollama implements ChatModel {
   private detailsCache = new Map<string, ModelDetails>()
 
   constructor(readonly baseUrl: string) {}
@@ -116,11 +84,11 @@ export class Ollama {
       res = await fetch(this.baseUrl + path, init)
     } catch (error) {
       if (isAbortError(error)) throw error
-      throw new OllamaError('Não consegui falar com o Ollama. Confira se ele está aberto.', null, true)
+      throw new ModelError('Não consegui falar com o Ollama. Confira se ele está aberto.', null, true)
     }
     if (!res.ok) {
       const raw = errorText(await res.text().catch(() => ''))
-      throw new OllamaError(friendly(res.status, raw), res.status)
+      throw new ModelError(friendly(res.status, raw), res.status)
     }
     return res
   }
@@ -170,7 +138,7 @@ export class Ollama {
       capabilities?: string[]
       thinking?: { values?: (boolean | string)[] }
       model_info?: Record<string, unknown>
-      details?: { family?: string }
+      details?: { family?: string; parameter_size?: string }
     }
     const info = body.model_info ?? {}
     const arch = typeof info['general.architecture'] === 'string' ? (info['general.architecture'] as string) : null
@@ -182,6 +150,7 @@ export class Ollama {
       contextLength: typeof context === 'number' ? context : null,
       family: body.details?.family ?? arch,
       experts: typeof experts === 'number' && experts > 1 ? experts : null,
+      billions: parseBillions(body.details?.parameter_size),
     }
     this.detailsCache.set(model, details)
     return details
@@ -202,11 +171,11 @@ export class Ollama {
 
   async *pull(model: string, signal?: AbortSignal): AsyncGenerator<PullProgress> {
     const res = await this.post('/api/pull', { model, stream: true }, signal)
-    if (!res.body) throw new OllamaError('O Ollama não mandou o progresso do download.')
+    if (!res.body) throw new ModelError('O Ollama não mandou o progresso do download.')
     for await (const line of readNdjson<{ status?: string; total?: number; completed?: number; error?: string }>(
       res.body,
     )) {
-      if (line.error) throw new OllamaError(`O download falhou: ${line.error}`)
+      if (line.error) throw new ModelError(`O download falhou: ${line.error}`)
       yield { status: line.status ?? '', total: line.total ?? null, completed: line.completed ?? null }
     }
     this.detailsCache.delete(model)
@@ -215,18 +184,25 @@ export class Ollama {
   async *chat(request: ChatRequest): AsyncGenerator<ChatChunk> {
     const body: Record<string, unknown> = {
       model: request.model,
-      messages: request.messages,
+      messages: request.messages.map(toOllama),
       stream: true,
       options: request.options,
       keep_alive: request.keepAlive,
     }
     if (request.think !== undefined) body.think = request.think
     if (request.format !== undefined) body.format = request.format
+    if (request.tools?.length) body.tools = request.tools.map((t) => ({ type: 'function', function: t }))
     const res = await this.post('/api/chat', body, request.signal)
-    if (!res.body) throw new OllamaError('O Ollama não mandou resposta.')
+    if (!res.body) throw new ModelError('O Ollama não mandou resposta.')
     for await (const line of readNdjson<ChatLine>(res.body)) {
-      if (line.error) throw new OllamaError(friendly(500, line.error))
+      if (line.error) throw new ModelError(friendly(500, line.error))
+      const toolCalls = (line.message?.tool_calls ?? []).map((c): ToolCall => ({
+        id: c.id ?? `acao-${++calls}`,
+        name: c.function?.name ?? '',
+        args: (c.function?.arguments && typeof c.function.arguments === 'object' ? c.function.arguments : {}) as Record<string, unknown>,
+      }))
       yield {
+        ...(toolCalls.length ? { toolCalls } : {}),
         thinking: line.message?.thinking ?? '',
         content: line.message?.content ?? '',
         done: line.done === true,
@@ -238,17 +214,6 @@ export class Ollama {
         loadDuration: line.load_duration ?? null,
       }
     }
-  }
-
-  /** Mesma chamada, juntando o texto. Usada nas extrações em segundo plano. */
-  async chatText(request: ChatRequest): Promise<{ content: string; thinking: string }> {
-    let content = ''
-    let thinking = ''
-    for await (const chunk of this.chat(request)) {
-      content += chunk.content
-      thinking += chunk.thinking
-    }
-    return { content, thinking }
   }
 
   /** Carrega o modelo com um tamanho de contexto, sem gerar nada. */

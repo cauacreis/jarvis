@@ -1,6 +1,7 @@
 import type { SpeedResult } from '../../shared/types'
 import { errorMessage } from '../http'
-import { isAbortError, type ChatMessage, type Ollama } from './ollama'
+import { isAbortError, type ChatMessage } from './modelo'
+import type { Ollama } from './ollama'
 
 // Teste de velocidade: carrega cada modelo, faz a mesma pergunta com um prompt do
 // tamanho real e mede quanto demora para a primeira palavra e quantas palavras
@@ -19,6 +20,15 @@ export const PACE = {
 
 export const SPEED_QUESTION =
   'Quero abrir uma padaria pequena no meu bairro, com pouco dinheiro guardado. Qual é o primeiro ponto que você investigaria e por quê?'
+
+/**
+ * O teste entra numa conversa que já começou, como no uso: o Ollama reaproveita o que leu. Um
+ * modelo como o Qwen3.5 só reaproveita se a pergunta continuar exatamente o que ele já tinha lido.
+ */
+const STARTED: ChatMessage[] = [
+  { role: 'user', content: 'Oi.' },
+  { role: 'assistant', content: 'Oi! Qual é a ideia?' },
+]
 
 const round1 = (n: number) => Math.round(n * 10) / 10
 const round2 = (n: number) => Math.round(n * 100) / 100
@@ -83,10 +93,7 @@ export async function measureModel(ollama: Ollama, input: MeasureInput): Promise
   try {
     for await (const chunk of ollama.chat({
       model: input.model,
-      messages: [
-        { role: 'system', content: input.system },
-        { role: 'user', content: 'Oi.' },
-      ],
+      messages: [{ role: 'system', content: input.system }, ...STARTED],
       think: input.think,
       options: { ...chatOptions, num_predict: 1 },
       keepAlive: input.keepAlive,
@@ -103,6 +110,7 @@ export async function measureModel(ollama: Ollama, input: MeasureInput): Promise
 
   const messages: ChatMessage[] = [
     { role: 'system', content: input.system },
+    ...STARTED,
     { role: 'user', content: SPEED_QUESTION },
   ]
   const asked = performance.now()

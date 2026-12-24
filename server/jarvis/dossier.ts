@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ASSISTANT_NAME,
   LIMITS,
   LIST_SECTIONS,
   PATH_STATUSES,
@@ -168,7 +169,25 @@ export interface Extracted {
 
 const clean = (text: string, max: number = LIMITS.dossierItem) => text.replace(/\s+/g, ' ').trim().slice(0, max)
 
-export function parseExtraction(raw: string, maxSeq: number): Extracted | null {
+// O modelo pequeno preenche a seção vazia com "Nenhuma", copia uma fala inteira e chama de
+// caminho o ato de pensar.
+
+const NOTHING =
+  /^(?:nenhum[ao]?(?: (?:decisao|informacao|definid[ao]|decidid[ao]|caminho|passo|pergunta|premissa|fato))?(?: ainda)?|nada(?: (?:decidido|definido|ainda))*|vazio|n a|(?:ainda )?nao (?:ha|houve|se aplica|decidir|definid[ao]|decidid[ao]|informad[ao])(?: ainda)?)$/
+const NOT_A_PATH = /^(?:analisar|avaliar|pensar|refletir|estudar|definir|decidir|continuar|aprofundar)(?: (?:mais|melhor|ainda|a ideia|o plano|as opcoes))*$/
+const ASKS_PERSON = /^perguntar (?:a[os]?|para [oa]) (?:usuari[oa]|pessoa)\b/
+/** "O usuário quer abrir uma loja" é dito dela mesma: "Quer abrir uma loja". */
+const ABOUT_PERSON = /^(?:o usuário|a usuária|a pessoa)\s+(?!que\s|respons|cert|cont)/iu
+const LINE_START = /^(?:\[?fala \d+\]?:?\s*)?(?:pessoa:\s*)?/iu
+
+function tidy(raw: string, assistantName: string): string {
+  const line = clean(raw).replace(LINE_START, '')
+  if (line.toLowerCase().startsWith(`${assistantName.toLowerCase()}:`) || NOTHING.test(normalize(line))) return ''
+  const text = line.replace(ABOUT_PERSON, '')
+  return text === line ? text : text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+export function parseExtraction(raw: string, maxSeq: number, assistantName = DEFAULT_ASSISTANT_NAME): Extracted | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -181,7 +200,7 @@ export function parseExtraction(raw: string, maxSeq: number): Extracted | null {
   const item = (value: unknown): RawItem | null => {
     if (!value || typeof value !== 'object') return null
     const v = value as Record<string, unknown>
-    const text = typeof v.texto === 'string' ? clean(v.texto) : ''
+    const text = typeof v.texto === 'string' ? tidy(v.texto, assistantName) : ''
     if (!text) return null
     const fala = v.fala
     const source = typeof fala === 'number' && Number.isInteger(fala) && fala >= 1 && fala <= maxSeq ? fala : null
@@ -204,7 +223,7 @@ export function parseExtraction(raw: string, maxSeq: number): Extracted | null {
   }
   const path = (value: unknown): RawPath | null => {
     const base = item(value)
-    if (!base) return null
+    if (!base || NOT_A_PATH.test(normalize(base.text))) return null
     const v = value as Record<string, unknown>
     const status = (PATH_STATUSES as readonly string[]).includes(String(v.status))
       ? (v.status as PathStatus)
@@ -222,7 +241,7 @@ export function parseExtraction(raw: string, maxSeq: number): Extracted | null {
     openQuestions: list(o.perguntas, item),
     paths: list(o.caminhos, path),
     decisions: list(o.decisoes, item),
-    nextSteps: list(o.proximosPassos, item),
+    nextSteps: list(o.proximosPassos, item).filter((s) => !ASKS_PERSON.test(normalize(s.text))),
   }
 }
 
@@ -238,24 +257,87 @@ function stems(text: string): Set<string> {
 /** Em 14 conversas de teste com um modelo pequeno, o inventado ficou em até 0,15 e o dito pela pessoa, em 0,31 ou mais. */
 const MIN_SHARED_WORDS = 0.2
 
+function shares(text: string, said: string): boolean {
+  const known = stems(said)
+  const words = [...stems(text)]
+  return !words.length || words.filter((w) => known.has(w)).length / words.length >= MIN_SHARED_WORDS
+}
+
+/** Palavras de quem fala do cenário final, e não só da ideia. */
+const GOAL =
+  /\b(?:objetivos?|metas?|sonh\w+|destino|cenario|futuro|final|sucesso|alcanc\w+|cheg\w+|ganh\w+|fatur\w+|lucr\w+|viver d\w+|larg\w+|sair d\w+|daqui a|em (?:\d+|um|dois|tres|seis|doze) (?:mes|meses|ano|anos|semanas)|por (?:mes|semana|ano|dia)|ate (?:o |a )?(?:fim|ano|\d+)|ano que vem|quero (?:ser|ter|que))\b/
+const NO_ANSWER = /^(?:(?:ainda|bom|ah|entao|olha|eu) )*(?:nao sei|sei la|nao pensei|nao decidi)\b/
+
+type Heard = Pick<Message, 'seq' | 'role' | 'content'> & Partial<Pick<Message, 'image'>> & { written?: string }
+
+/** A pessoa já contou aonde quer chegar, por conta própria ou respondendo a quem perguntou? */
+function toldGoal(messages: Heard[]): { asked: boolean; told: boolean } {
+  let asked = false
+  let told = false
+  messages.forEach((m, i) => {
+    if (m.role !== 'user') return
+    const before = messages[i - 1]
+    const question = before?.role === 'assistant' && before.content.includes('?') && GOAL.test(normalize(before.content))
+    asked ||= question
+    told ||= GOAL.test(normalize(m.content)) || (question && !/\?\s*$/.test(m.content) && !NO_ANSWER.test(normalize(m.content)))
+  })
+  return { asked, told }
+}
+
+export interface Doubt {
+  /** O modelo é pequeno: preenche o destino logo na primeira fala, enfeitando a própria ideia. */
+  small: boolean
+  /** O dossiê já tem um destino. */
+  known: boolean
+}
+
 /**
- * Tira da leitura o que a pessoa não disse. Fato precisa vir de uma fala dela. Destino precisa
- * também usar palavras dela, ou da fala do assistente que ela respondeu: um modelo pequeno
- * inventa o cenário final e diz que veio da fala 1.
+ * Tira da leitura o que a pessoa não disse. Fato precisa vir de uma fala dela; se veio com uma
+ * foto, precisa usar o que ela escreveu ou o que está escrito na foto, porque a descrição é do
+ * modelo. Destino precisa também usar palavras dela, ou da fala do assistente que ela respondeu.
  */
-export function keepWhatPersonSaid(extracted: Extracted, messages: Pick<Message, 'seq' | 'role' | 'content'>[]): Extracted {
+export function keepWhatPersonSaid(extracted: Extracted, messages: Heard[], doubt: Doubt = { small: false, known: false }): Extracted {
   const said = messages.filter((m) => m.role === 'user')
-  const personSeqs = new Set(said.map((m) => m.seq))
-  const facts = extracted.facts.filter((f) => f.source !== null && personSeqs.has(f.source))
-  let { destination } = extracted
+  const facts = extracted.facts.filter((f) => {
+    const from = said.find((m) => m.seq === f.source)
+    return !!from && (!from.image || shares(f.text, `${from.content} ${from.written ?? ''}`))
+  })
+  let { destination, phase } = extracted
   if (destination) {
     const { source } = destination
-    const answered = source !== null && personSeqs.has(source) ? messages.findLast((m) => m.seq < source && m.role === 'assistant') : null
-    const known = stems([...said, ...(answered ? [answered] : [])].map((m) => m.content).join(' '))
-    const words = [...stems(destination.text)]
-    if (words.length && words.filter((w) => known.has(w)).length / words.length < MIN_SHARED_WORDS) destination = null
+    const answered = source !== null && said.some((m) => m.seq === source) ? messages.findLast((m) => m.seq < source && m.role === 'assistant') : null
+    if (!shares(destination.text, [...said, ...(answered ? [answered] : [])].map((m) => m.content).join(' '))) destination = null
   }
-  return { ...extracted, facts, destination }
+  if (doubt.small && !doubt.known) {
+    const goal = toldGoal(messages)
+    if (!goal.told) destination = null
+    // Sem isto, a conversa pulava a pergunta mais importante: aonde a pessoa quer chegar.
+    if (!goal.told && !goal.asked && phase && PHASES.indexOf(phase) > PHASES.indexOf('destino')) phase = 'destino'
+  }
+  return { ...extracted, facts, destination, phase }
+}
+
+const LEADS = [
+  /^(?:ol[áa]|oi|ei|claro|certo|bom|ok)(?:,? \p{L}+)?[,!.]+\s*/iu,
+  /^(?:(?:nossa|uau|opa|ah|eita|legal|bacana|que \p{L}+)[,!.…]+\s*)+/iu,
+  /^olha(?:ndo)?(?: só| aí| isso| pela câmera)?[,:!.…]*\s+/iu,
+  /^está escrito:?\s*/iu,
+  /^(?:isso|isto|ess[ae]s?|est[ae]s?|el[ae]s?|aqui)\s+/iu,
+  /^(?:a )?(?:foto|imagem)\s+/iu,
+  /^(?:é|são|parecem?(?: ser)?|mostra|tem|há|aparecem?)\s+/iu,
+  /^(?:uma?s?|uns|os?|as?)\s+/iu,
+]
+
+/** "Não consigo identificar" não dá nome a nada. */
+const UNSURE = /^(?:não|sim|talvez|desculp|infelizmente|acho|nenhum)/iu
+
+/** O nome de uma conversa que começou por uma foto: "É uma guitarra elétrica, com…" vira "Guitarra elétrica". */
+export function nameFromPhoto(answer: string): string {
+  let text = answer.replace(/[*_`>#"“”]+/g, '').trim()
+  for (const lead of LEADS) text = text.replace(lead, '')
+  const first = (text.split(/[,.;!?\n(]| (?:com|que|feit\p{L}+|sobre|dizendo|em cima) /iu)[0] ?? '').trim()
+  const short = first.length > 40 ? first.slice(0, 41).replace(/\s+\S*$/, '') : first
+  return short.length < 4 || UNSURE.test(short) ? '' : short.charAt(0).toUpperCase() + short.slice(1)
 }
 
 /** O que a própria pessoa disse, escreveu ou fixou; o resto veio do próprio assistente. */

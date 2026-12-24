@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Download, LoaderCircle, Menu, Upload } from 'lucide-vue-next'
-import { CONTEXT_SIZES, type ImportResult, type TuneResult } from '@shared/types'
+import { CONTEXT_SIZES, type HandsMode, type ImportResult, type TuneResult } from '@shared/types'
 import { api } from '@/api'
+import CameraSettings from '@/components/CameraSettings.vue'
+import CompanionSettings from '@/components/CompanionSettings.vue'
 import ModelSetup from '@/components/ModelSetup.vue'
+import OutsideAis from '@/components/OutsideAis.vue'
 import VoiceSettings from '@/components/VoiceSettings.vue'
 import { assistantName, loadSessions, loadStatus, saveSettings, store } from '@/store'
 import { confirmDialog, contextWords, decimalText, fullDate, gigabytes, toast, toastError, ui } from '@/ui'
@@ -14,7 +17,15 @@ const THEMES = [
   { value: 'sistema', label: 'Sistema' },
 ] as const
 
+const HANDS: { value: HandsMode; label: string; text: string }[] = [
+  { value: 'livre', label: 'Livre', text: 'Abre, procura, lê, escreve e organiza arquivos sem perguntar. Antes de apagar, substituir, enviar ou rodar um comando, mostra o que vai fazer e espera o seu sim.' },
+  { value: 'cuidado', label: 'Com cuidado', text: 'Pergunta também antes de criar, mover ou renomear um arquivo e de escrever numa janela.' },
+  { value: 'desligado', label: 'Desligado', text: 'Só conversa.' },
+]
+
 const settings = computed(() => store.status?.settings)
+const outside = computed(() => store.status?.outside ?? null)
+const modelName = computed(() => settings.value?.model?.replace(/^@[^/]+\//, '') ?? '')
 const currentSpeed = computed(() => {
   const s = settings.value
   const result = s?.speed?.results.find((r) => r.model === s.model)
@@ -73,6 +84,25 @@ async function measure() {
 function onModelReady() {
   changingModel.value = false
   toast('Modelo trocado')
+}
+
+async function backToLocal() {
+  const model = settings.value?.localModel
+  if (!model) return
+  try {
+    await saveSettings({ model })
+    toast('As conversas ficam de novo só neste computador')
+  } catch (error) {
+    toastError(error)
+  }
+}
+
+async function setHands(hands: HandsMode) {
+  try {
+    await saveSettings({ hands })
+  } catch (error) {
+    toastError(error)
+  }
 }
 
 async function setContext(event: Event) {
@@ -183,9 +213,22 @@ async function restore(event: Event) {
         <section class="grid gap-4 pb-10 md:grid-cols-[200px_1fr] md:gap-8">
           <div>
             <h2 class="text-[15px] font-medium">Modelo</h2>
-            <p class="mt-1 text-[13px] leading-5 text-fg-3">O modelo que responde, rodando no Ollama deste computador.</p>
+            <p class="mt-1 text-[13px] leading-5 text-fg-3">
+              {{ outside ? `Quem responde agora é a ${outside}.` : 'O modelo que responde, rodando no Ollama deste computador.' }}
+            </p>
           </div>
-          <div>
+          <div v-if="outside && settings && !changingModel">
+            <p class="break-all font-mono text-[14px]">{{ modelName }}</p>
+            <p class="mt-1 max-w-[32rem] text-[13px] leading-5 text-fg-2">
+              O que você escreve ou diz, {{ store.status?.eyes?.startsWith('@') ? 'as fotos que você mostra, ' : '' }}o dossiê, o seu perfil e o que
+              {{ assistantName }} lê neste computador vão para a {{ outside }}.
+            </p>
+            <div class="mt-4 flex flex-wrap gap-2">
+              <button v-if="settings.localModel" type="button" class="btn btn-secondary btn-sm" @click="backToLocal">Voltar para o {{ settings.localModel }}, deste computador</button>
+              <button v-else type="button" class="btn btn-secondary btn-sm" @click="changingModel = true">Escolher um modelo deste computador</button>
+            </div>
+          </div>
+          <div v-else>
             <ModelSetup v-if="changingModel || !settings?.model" action-label="Usar este modelo" @ready="onModelReady" />
             <template v-else>
               <p class="font-mono text-[14px]">{{ settings.model }}</p>
@@ -209,12 +252,73 @@ async function restore(event: Event) {
           </div>
         </section>
 
+        <section id="ias" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
+          <div>
+            <h2 class="text-[15px] font-medium">Outras IAs</h2>
+            <p class="mt-1 text-[13px] leading-5 text-fg-3">
+              Conecte com a sua chave quando quiser respostas mais fortes. Só recebe as suas conversas a que você escolher para responder.
+            </p>
+          </div>
+          <OutsideAis />
+        </section>
+
         <section id="voz" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
           <div>
             <h2 class="text-[15px] font-medium">Voz</h2>
             <p class="mt-1 text-[13px] leading-5 text-fg-3">Para a ligação e os áudios. Ouve e fala neste computador, sem internet.</p>
           </div>
           <VoiceSettings />
+        </section>
+
+        <section id="camera" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
+          <div>
+            <h2 class="text-[15px] font-medium">Câmera</h2>
+            <p class="mt-1 text-[13px] leading-5 text-fg-3">Para mostrar algo e perguntar sobre aquilo.</p>
+          </div>
+          <CameraSettings />
+        </section>
+
+        <section id="chamar" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
+          <div>
+            <h2 class="text-[15px] font-medium">Chamar sem abrir</h2>
+            <p class="mt-1 text-[13px] leading-5 text-fg-3">{{ assistantName }} fica ligado perto do relógio e atende em qualquer programa.</p>
+          </div>
+          <CompanionSettings />
+        </section>
+
+        <section id="computador" class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
+          <div>
+            <h2 class="text-[15px] font-medium">No computador</h2>
+            <p class="mt-1 text-[13px] leading-5 text-fg-3">O que {{ assistantName }} pode fazer nos seus programas e arquivos.</p>
+          </div>
+          <div>
+            <div role="radiogroup" aria-label="O que ele pode fazer no computador" class="divide-y divide-fg/8 rounded-xl border hairline">
+              <button
+                v-for="option in HANDS"
+                :key="option.value"
+                type="button"
+                role="radio"
+                :aria-checked="settings?.hands === option.value"
+                class="flex w-full gap-3 px-4 py-3 text-left"
+                @click="setHands(option.value)"
+              >
+                <span
+                  class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors"
+                  :class="settings?.hands === option.value ? 'border-accent' : 'border-fg/25'"
+                  aria-hidden="true"
+                >
+                  <span v-if="settings?.hands === option.value" class="size-2 rounded-full bg-accent" />
+                </span>
+                <span class="min-w-0">
+                  <span class="block text-[14px]" :class="settings?.hands === option.value ? 'text-fg' : 'text-fg-2'">{{ option.label }}</span>
+                  <span class="mt-0.5 block text-[13px] leading-5 text-fg-3">{{ option.text }}</span>
+                </span>
+              </button>
+            </div>
+            <p v-if="store.status && !store.status.handsReady" class="mt-3 text-[13px] leading-5 text-bad" role="alert">
+              A parte que age no Windows não está pronta. Feche {{ assistantName }} pelo ícone perto do relógio e abra de novo pelo atalho.
+            </p>
+          </div>
         </section>
 
         <section class="grid gap-4 border-t hairline py-10 md:grid-cols-[200px_1fr] md:gap-8">
@@ -228,8 +332,8 @@ async function restore(event: Event) {
               <option v-for="size in CONTEXT_SIZES" :key="size" :value="size">Cerca de {{ contextWords(size) }} palavras</option>
             </select>
             <p class="mt-2 max-w-[32rem] text-[13px] leading-5 text-fg-3">
-              Mais memória pede mais placa de vídeo. O que sai da memória continua resumido no dossiê, que vai junto em
-              toda resposta.
+              {{ outside ? 'Mais memória custa mais em cada resposta.' : 'Mais memória pede mais placa de vídeo.' }} O que sai da memória continua
+              resumido no dossiê, que vai junto em toda resposta.
             </p>
           </div>
         </section>
@@ -362,8 +466,13 @@ async function restore(event: Event) {
             <h2 class="text-[15px] font-medium">Sobre</h2>
           </div>
           <p class="max-w-[32rem] text-[13px] leading-5 text-fg-2">
-            Tudo roda neste computador: o modelo no Ollama{{ store.status?.ollama.version ? ` ${store.status.ollama.version}` : '' }},
-            as conversas na pasta data. Nada é enviado para a internet.
+            <template v-if="outside">
+              As conversas ficam guardadas neste computador, na pasta data, e o que é preciso para responder vai para a {{ outside }}. A voz é toda daqui.
+            </template>
+            <template v-else>
+              Tudo roda neste computador: o modelo no Ollama{{ store.status?.ollama.version ? ` ${store.status.ollama.version}` : '' }}, as conversas na
+              pasta data. Nada do que você conversa é enviado para a internet.
+            </template>
           </p>
         </section>
       </div>

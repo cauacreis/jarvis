@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Menu, Pencil, Trash2 } from 'lucide-vue-next'
 import { PHASE_LABELS, type DepthChoice, type Session } from '@shared/types'
 import type { Clip } from '@/audio'
+import type { Photo } from '@/camera'
 import ChatComposer from '@/components/ChatComposer.vue'
 import DropdownMenu from '@/components/DropdownMenu.vue'
 import { assistantName, canChat, createSession, deleteProject, loadProjects, projectById, sendClip, sendMessage, sessionTitle, store } from '@/store'
@@ -36,24 +37,26 @@ function status(session: Session) {
   return session.status === 'concluida' ? 'Encerrada' : PHASE_LABELS[session.phase]
 }
 
-async function start(payload: { content: string; depth: DepthChoice }) {
+async function start(payload: { content: string; depth: DepthChoice; photo: Photo | null }) {
   try {
     const detail = await createSession('ideia', props.id)
     void router.push(`/s/${detail.session.id}`)
     void sendMessage(detail.session.id, payload)
   } catch (error) {
     store.drafts[draftKey.value] = payload.content
+    if (payload.photo) store.photos[draftKey.value] = payload.photo
     toastError(error)
   }
 }
 
-async function startWithAudio(clip: Clip, depth: DepthChoice) {
+async function startWithAudio(clip: Clip, depth: DepthChoice, photo: Photo | null) {
   try {
     const detail = await createSession('ideia', props.id)
     void router.push(`/s/${detail.session.id}`)
-    void sendClip(detail.session.id, clip, depth)
+    void sendClip(detail.session.id, clip, depth, photo)
   } catch (error) {
     store.clips[draftKey.value] = clip
+    if (photo) store.photos[draftKey.value] = photo
     toastError(error)
   }
 }

@@ -9,10 +9,7 @@ function runAction(item: Toast) {
 </script>
 
 <template>
-  <div
-    class="pointer-events-none fixed bottom-5 right-5 z-[60] flex w-[min(380px,calc(100vw-40px))] flex-col gap-2"
-    aria-live="polite"
-  >
+  <div class="flex shrink-0 flex-col gap-2 empty:hidden" aria-live="polite">
     <TransitionGroup name="surge">
       <div
         v-for="item in toasts"

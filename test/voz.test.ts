@@ -6,6 +6,7 @@ import type { CallServerMessage, Message, SpeedReport } from '../shared/types'
 import { parseCallMessage, wavFile } from '../server/app'
 import { openDatabase } from '../server/db/database'
 import { DEFAULT_SETTINGS, Repo } from '../server/db/repo'
+import { Confirmations } from '../server/desktop/confirmacao'
 import { EventBus } from '../server/events'
 import { Engine } from '../server/jarvis/engine'
 import { Ollama } from '../server/llm/ollama'
@@ -15,15 +16,16 @@ import { errorMessage } from '../server/http'
 import { syncVoicePrograms } from '../server/voz/instalar'
 import { Call } from '../server/voz/ligacao'
 import { encodeFrame, encodeJson, FrameReader, splitSpeech } from '../server/voz/protocolo'
-import type { VoiceEvent, VoiceService } from '../server/voz/servico'
+import type { VoiceService } from '../server/voz/servico'
 import { FAKE_MODEL, startFakeOllama, type FakeOllama } from './fake-ollama'
+import { noActions, noEyes } from './maos-de-mentira'
+import { StubVoice, waitFor } from './voz-de-mentira'
 
 describe('texto para fala', () => {
-  test('tira Markdown, links e emojis e fala números como se fala', () => {
+  test('tira Markdown, links e emojis', () => {
     expect(speakable('## Caminhos\n- **Primeiro**: vender *online* 🚀\n- Ver [o guia](https://x.com) e https://y.com')).toBe(
       'Caminhos Primeiro: vender online Ver o guia e o link',
     )
-    expect(speakable('Custa R$ 10.000 e rende 30% ao ano')).toBe('Custa 10.000 reais e rende 30 por cento ao ano')
     expect(speakable('| a | b |\n|---|---|\n| 1 | 2 |')).toBe('a, b. 1, 2.')
     expect(speakable('Certo. [interrompida aqui] Vamos lá.')).toBe('Certo. Vamos lá.')
     expect(speakable('Eu sou JARVIS, e o SEBRAE pede CNPJ.')).toBe('Eu sou Jarvis, e o Sebrae pede CNPJ.')
@@ -60,6 +62,10 @@ describe('texto para fala', () => {
     expect(looksLikeEcho('Qual é o cenário final que você quer', spoken)).toBe(true)
     expect(looksLikeEcho('Quero duas lojas em dezoito meses', spoken)).toBe(false)
     expect(looksLikeEcho('sim', spoken)).toBe(false)
+    // Ele diz "vinte e duas e cinco"; a transcrição escreve em algarismos.
+    expect(looksLikeEcho('São 22 e 5. Você pediu para eu avisar.', 'São 22h05. Você pediu para eu avisar.')).toBe(true)
+    expect(looksLikeEcho('Anotado para hoje às 14 e 20', 'Anotado para hoje às 14h20: ligar pro João.')).toBe(true)
+    expect(looksLikeEcho('Marca às 3 da tarde de amanhã', 'Anotado para hoje às 14h20: ligar pro João.')).toBe(false)
   })
 
   test('quem só acompanha não está pedindo a palavra', () => {
@@ -164,46 +170,6 @@ describe('protocolo da voz', () => {
 
 // A ligação com o motor de verdade, um Ollama falso e um serviço de voz de mentira.
 
-class StubVoice {
-  sent: Record<string, unknown>[] = []
-  private listeners = new Set<(event: VoiceEvent) => void>()
-  acquire() {}
-  release() {}
-  async start() {
-    return { ev: 'pronto', vozes: [], segundosCarga: 0 } as const
-  }
-  subscribe(listener: (event: VoiceEvent) => void) {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
-  send(command: Record<string, unknown>) {
-    this.sent.push(command)
-    // Sintetiza na hora, em dois pedaços, como a voz de verdade.
-    if (command.cmd !== 'falar') return
-    const id = command.id as number
-    queueMicrotask(() => {
-      this.emit({ ev: 'audio', id, pcm: new Uint8Array(2400) })
-      this.emit({ ev: 'audio', id, pcm: new Uint8Array(2400) })
-      this.emit({ ev: 'voz_fim', id, segundos: 0.1, gasto: 0 })
-    })
-  }
-  sendAudio() {}
-  emit(event: VoiceEvent) {
-    for (const listener of this.listeners) listener(event)
-  }
-  spoken() {
-    return this.sent.filter((c) => c.cmd === 'falar')
-  }
-}
-
-async function waitFor(check: () => boolean, ms = 3000) {
-  const end = Date.now() + ms
-  while (!check()) {
-    if (Date.now() > end) throw new Error('tempo esgotado esperando a condição')
-    await Bun.sleep(10)
-  }
-}
-
 describe('ligação', () => {
   let fake: FakeOllama
   let dir: string
@@ -222,7 +188,7 @@ describe('ligação', () => {
     db = openDatabase(join(dir, 'jarvis.db'), join(dir, 'backups'))
     repo = new Repo(db)
     repo.updateSettings({ model: FAKE_MODEL, numCtx: 8192, userName: 'Cauã', setupDone: true })
-    engine = new Engine({ repo: () => repo, ollama: new Ollama(fake.url), events: new EventBus(), keepAlive: '1m' })
+    engine = new Engine({ repo: () => repo, eyes: noEyes, models: new Ollama(fake.url), events: new EventBus(), actions: noActions(), keepAlive: '1m' })
   })
 
   afterAll(() => {
@@ -242,6 +208,7 @@ describe('ligação', () => {
       engine,
       repo: () => repo,
       events: new EventBus(),
+      confirmations: new Confirmations(new EventBus()),
       voice: voice as unknown as VoiceService,
       send: (m) => sent.push(m),
       sendAudio: () => void audio++,
@@ -380,6 +347,18 @@ describe('ligação', () => {
     expect(second.shown).toBe('Entendi. Qual é o seu destino?')
   })
 
+  test('a voz não devolve o que a pessoa acabou de dizer', async () => {
+    await open()
+    fake.replies.push('Você tem três mil reais e pode trabalhar à noite. Quem compraria?')
+    voice.emit({ ev: 'final', texto: 'Eu tenho três mil reais e posso trabalhar à noite.', segundosFala: 2, segundosTranscricao: 1 })
+    await waitFor(() => sent.some((m) => m.type === 'fala'))
+    playAll()
+    await waitFor(() => messages().length === 2)
+    expect(voice.spoken().map((c) => c.texto)).toEqual(['Quem compraria?'])
+    expect(messages()[1]?.content).toBe('Quem compraria?')
+    await call.end()
+  })
+
   test('resposta que demora para começar ganha uma reação antes', async () => {
     await open()
     voice.emit({ ev: 'final', texto: 'Quero pensar sem pressa nenhuma', segundosFala: 2, segundosTranscricao: 1 })
@@ -448,7 +427,7 @@ describe('ligação', () => {
 
   test('num computador lento, o dossiê de uma conversa não disputa com a resposta de outra', async () => {
     repo.updateSettings({ speed: speedReport(FAKE_MODEL, 13) })
-    const patient = new Engine({ repo: () => repo, ollama: new Ollama(fake.url), events: new EventBus(), keepAlive: '1m', dossierDelayMs: 200 })
+    const patient = new Engine({ repo: () => repo, eyes: noEyes, models: new Ollama(fake.url), events: new EventBus(), actions: noActions(), keepAlive: '1m', dossierDelayMs: 200 })
     const say = async (id: string, content: string) => {
       const ctx = await patient.prepareReply(id, { mode: 'new', content, depth: 'auto' })
       for await (const _event of patient.streamReply(ctx)) {
@@ -476,7 +455,7 @@ describe('ligação', () => {
 
   test('num computador lento, a conversa fica lida e o dossiê espera uma pausa', async () => {
     repo.updateSettings({ speed: speedReport(FAKE_MODEL, 13) })
-    const patient = new Engine({ repo: () => repo, ollama: new Ollama(fake.url), events: new EventBus(), keepAlive: '1m', dossierDelayMs: 300 })
+    const patient = new Engine({ repo: () => repo, eyes: noEyes, models: new Ollama(fake.url), events: new EventBus(), actions: noActions(), keepAlive: '1m', dossierDelayMs: 300 })
     const id = repo.createSession('ideia').id
     const order = () =>
       fake.calls

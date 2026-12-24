@@ -6,6 +6,8 @@ data/
 
 node_modules/
 dist/
+# O programa da bandeja, montado de windows/ na instalação
+programa/
 coverage/
 *.log
 

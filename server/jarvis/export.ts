@@ -1,4 +1,4 @@
-import { DEFAULT_ASSISTANT_NAME, PHASE_LABELS, type SessionDetail } from '../../shared/types'
+import { DEFAULT_ASSISTANT_NAME, isOrder, PHASE_LABELS, type ActionState, type SessionDetail } from '../../shared/types'
 import type { Repo } from '../db/repo'
 import { dossierToText } from './dossier'
 import { expandUserContent, formatDate } from './prompts'
@@ -20,6 +20,7 @@ export function attachment(filename: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
 }
 
+const ACTION_LABELS: Record<ActionState, string> = { fazendo: 'interrompido', feito: 'feito', falhou: 'não deu certo', recusado: 'não autorizado' }
 const STATUS_LABELS = { ativa: 'em andamento', arquivada: 'arquivada', concluida: 'encerrada' } as const
 
 export function sessionMarkdown(detail: SessionDetail, assistantName = DEFAULT_ASSISTANT_NAME): string {
@@ -37,7 +38,9 @@ export function sessionMarkdown(detail: SessionDetail, assistantName = DEFAULT_A
   lines.push('## Conversa', '')
   for (const m of messages) {
     const who = m.role === 'user' ? 'Você' : assistantName
-    lines.push(`**${m.seq}. ${who}**${m.audio ? ' (áudio transcrito)' : ''}`, '', m.content, '')
+    lines.push(`**${m.seq}. ${who}**${m.audio ? ' (áudio transcrito)' : ''}${m.image ? ' (com uma foto)' : ''}`, '')
+    if (m.actions?.length) lines.push(...m.actions.map((a) => `- ${a.title}: ${ACTION_LABELS[a.state]}${a.detail ? `, ${a.detail}` : ''}`), '')
+    if (m.content) lines.push(m.content, '')
   }
   return lines.join('\n')
 }
@@ -49,11 +52,13 @@ export function sessionMarkdown(detail: SessionDetail, assistantName = DEFAULT_A
  */
 export function datasetJsonl(repo: Repo): string {
   const lines: string[] = []
-  for (const session of repo.listSessions(null)) {
-    const messages = repo.listMessages(session.id)
+  for (const session of repo.listAllSessions()) {
+    const messages = repo.listMessages(session.id).filter((m) => !isOrder(m))
     messages.forEach((m, index) => {
       if (m.role !== 'assistant' || m.model === null) return
       if (m.rating === 0 && !m.correction) return
+      // Sem a foto, a resposta sobre ela ensinaria a inventar.
+      if (messages.slice(0, index).findLast((h) => h.role === 'user')?.image) return
       const history = messages.slice(0, index).map((h) => ({
         role: h.role,
         content: h.role === 'user' ? expandUserContent(h) : h.content,

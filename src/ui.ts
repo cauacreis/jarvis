@@ -11,6 +11,8 @@ export const ui = reactive({
   projectForm: null as { id: string | null; moveSession?: string } | null,
   /** Conversa que está escolhendo um projeto. */
   movingSession: null as string | null,
+  /** Uma tela pedida de fora desta janela, como ao clicar no aviso de um lembrete. */
+  goTo: null as string | null,
   /** Conversa sendo arrastada na lista lateral. */
   draggingSession: null as string | null,
 })
@@ -75,6 +77,15 @@ export function offerVoiceInstall(purpose: string): Promise<boolean> {
   return confirmDialog({
     title: 'A voz ainda não está instalada',
     body: `Para ${purpose}, instale a voz em Ajustes. É cerca de 1 GB, baixado uma vez; depois tudo roda neste computador, sem internet.`,
+    confirmLabel: 'Ir para Ajustes',
+  })
+}
+
+/** Sem um modelo que enxergue, oferece o caminho até ele. */
+export function offerEyes(): Promise<boolean> {
+  return confirmDialog({
+    title: 'Nenhum modelo instalado enxerga fotos',
+    body: 'Em Ajustes dá para baixar um. É baixado uma vez; depois as fotos são vistas neste computador, sem internet.',
     confirmLabel: 'Ir para Ajustes',
   })
 }

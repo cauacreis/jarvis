@@ -1,6 +1,6 @@
 # JARVIS 2.0 — desenho
 
-Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pergunta até entender, pede o cenário final que você quer alcançar, mostra o terreno, abre caminhos (inclusive os que você não considerou), ataca os pontos fracos e conversa até vocês fecharem uma decisão, ou até você encerrar. Nada sai da sua máquina.
+Parceiro de raciocínio que roda no seu computador. Você traz uma ideia; ele pergunta até entender, pede o cenário final que você quer alcançar, mostra o terreno, abre caminhos (inclusive os que você não considerou), ataca os pontos fracos e conversa até vocês fecharem uma decisão, ou até você encerrar. Fica ligado perto do relógio, atende sem abrir janela e faz coisas no computador. Nada sai da sua máquina, a não ser que você conecte uma IA de fora e escolha ela para responder.
 
 Escrito em 21/12/2026. Decidido no mesmo dia: ajuste fino depois, com os seus dados; visual Mesa noturna; o JARVIS precisa aprender o seu jeito de pensar, por isso o perfil entrou na fase 1 (seção 5). O contexto para a próxima máquina está em [contexto.md](contexto.md) e o plano de construção em [plano-fase-1.md](plano-fase-1.md).
 
@@ -21,6 +21,7 @@ Verificado em 21/12/2026 na biblioteca do Ollama e nos cartões oficiais da Qwen
 | 32 GB (RTX 5090) | **Qwen3.8-27B** q4_K_M com contexto longo | Sobra placa para conversas enormes; o instalador testa o q8_0 (30 GB) e só fica com ele se couber com 32K de contexto | Gemma 4 31B |
 | 16 GB (4060 Ti 16 GB, 4070 Ti Super, 4080, 5070 Ti, 5080) | **Gemma 4 26B-A4B** (MoE), 16 a 18 GB | Só 3,8B parâmetros trabalham por palavra: o pedaço que não cabe na placa vai para a RAM e a velocidade cai pouco | Qwen3.8-27B com parte na RAM: mais esperto, bem mais lento |
 | 12 GB (3060, 4070, 5070) | **Gemma 4 26B-A4B** com parte na RAM | Mesma razão | Gemma 4 12B q8_0, 13 GB |
+| Sem placa NVIDIA | O melhor da tabela que passa no teste de velocidade. No notebook, **Qwen3.5 2B** q4_K_M, 1,9 GB | Conversa e enxerga com um modelo só, na memória que há | Gemma 4 E4B e E2B |
 
 - Nenhum cartão oficial mede português. A escolha padrão vem dos números acima; a palavra final é sua, comparando respostas às cegas no seu uso (arena, fase 4).
 - O Qwen4-35B-A3B saiu este mês, mas ocupa 37 GB (q4) e os números dele só aparecem em imagem no cartão. Fica como candidato para a arena, não como padrão.
@@ -31,13 +32,14 @@ Verificado em 21/12/2026 na biblioteca do Ollama e nos cartões oficiais da Qwen
 - Liga o flash attention e guarda o cache de contexto em 8 bits (`OLLAMA_KV_CACHE_TYPE=q8_0`): metade da memória, perda desprezível, mais conversa cabendo na placa.
 - Carrega o modelo, mede quanto ficou na placa (`/api/ps`) e ajusta o tamanho do contexto até o modelo denso ficar 100% na GPU. No MoE aceita dividir com a RAM.
 - Usa os parâmetros de amostragem dos cartões oficiais, um jogo para pensar e outro para responder rápido, e temperatura baixa na extração do dossiê.
+- Se o modelo da conversa não enxerga, o mais leve que enxerga (Qwen3.5 2B) lê as fotos por ele. É um download à parte, oferecido em Ajustes > Câmera.
 - Mede de verdade: o teste de velocidade roda cada modelo instalado e anota o tempo até a primeira palavra e as palavras por segundo. A recomendação é o modelo mais forte que fica rápido o bastante para conversar por texto e, se der, para a ligação. Sem placa NVIDIA, é o teste que decide.
 
 ## 3. O método
 
 Cada sessão é uma ideia. O JARVIS conduz por etapas, mas você pode pular, voltar ou encerrar quando quiser.
 
-1. **Ideia**: o que é, para quem, por que agora.
+1. **Ideia**: para quem é, que problema resolve, por que agora.
 2. **Destino**: o cenário final que você quer alcançar, concreto. Como é o sucesso em 12 meses: números, rotina, escala. Ele pede isso cedo e volta a ele em toda decisão.
 3. **Contexto**: o que você tem e o que te limita. Tempo, dinheiro, habilidades, rede, prazo, apetite a risco.
 4. **Terreno**: público, alternativas, concorrentes, tendências, nichos mal atendidos e riscos, separando o que sabe do que estima.
@@ -48,7 +50,7 @@ Cada sessão é uma ideia. O JARVIS conduz por etapas, mas você pode pular, vol
 Postura, em toda resposta:
 
 - Começa pelo furo. Sem elogio de abertura. Discorda com motivo, alternativa e maior risco.
-- Devolve em uma frase o que entendeu antes de avançar.
+- Não devolve o que você acabou de dizer: começa pela opinião ou pela pergunta. Se a sua fala tiver mais de uma leitura, pergunta qual é a certa.
 - Pergunta pouco e bem: no máximo três perguntas por vez, a mais importante primeiro. Quando você responde curto, aprofunda em vez de mudar de assunto.
 - Separa fato de estimativa em texto corrido, diz "não sei" e nunca inventa números, nomes ou fontes.
 - Mantém a posição se você insistir sem argumento novo; se você mandar seguir assim mesmo, segue.
@@ -121,21 +123,58 @@ O JARVIS só ajuda de verdade se souber como você pensa. Isso vira um perfil qu
 - Na ligação, o modelo recebe o pedido de até três frases, ou oito quando a pergunta pede análise, sem Markdown. A resposta falada para em cinco frases ou 70 palavras, ou em oito frases ou 110 palavras.
 - Ouvir: o Silero VAD detecta a fala e o Parakeet TDT v3 transcreve, preso ao português, em décimos de segundo. Enquanto você fala, o que já deu para entender aparece na tela.
 - Falar: Pocket TTS, com oito vozes e velocidade ajustável. O som sai em fluxo, antes de a frase estar inteira; se um pedaço atrasar, a folga cresce sozinha para a voz não engasgar.
-- Áudio na conversa, sem ligação: você grava na caixa de mensagem ou anexa um arquivo de até 15 minutos. Ele vira texto em partes, cortadas nas pausas, e a resposta começa logo depois. O som fica guardado com o texto, para ouvir de novo, e o texto se corrige sem perder o som. O modelo sabe que veio de um áudio e pode ter palavra trocada.
+- Áudio na conversa, sem ligação: você grava na caixa de mensagem ou anexa um arquivo de até 15 minutos. Ele vira texto em partes, cortadas nas pausas, e a resposta começa logo depois. O som fica guardado com o texto, para ouvir de novo, e o texto se corrige sem perder o som. O modelo sabe que veio de um áudio e pode ter palavra trocada. Quando nada se entende, ele diz se faltou som ou se faltou palavra, e o áudio continua na caixa.
 - A voz roda só no processador, também na máquina com placa: a placa fica para o modelo.
 - Tudo local: um serviço em Python, gerenciado pelo uv, que o servidor liga como processo filho e com quem conversa pela entrada e saída padrão, sem porta de rede. Os modelos são baixados uma vez, na instalação (Hugging Face, com versão fixa e SHA-256 conferido em cada arquivo); durante a ligação nada sai do computador. Não uso o reconhecimento de voz do Chrome ou do Edge, que envia o áudio para servidores do Google ou da Microsoft.
 
+**Sempre ligado, com mãos no computador, câmera e IA de fora** (23 e 24/12/2026, pedidos do dono)
+
+- **Liga junto com o Windows** e fica perto do relógio, sem janela. O programa é `programa/JARVIS.exe`, montado na instalação com o compilador que já vem no Windows. Quem o chama é uma tarefa do Agendador, assim que você entra: o Windows só abre a pasta Inicializar por último, e no notebook isso levou mais de 5 minutos. O atalho nessa pasta continua lá, porque é ele que diz se o início está ligado.
+- **Vigia o servidor** e o religa se cair. Resposta lenta é computador ocupado, não queda.
+- **Atende em qualquer programa.** Ctrl Alt J abre um cartão no canto da tela: fale ou escreva. Com "Atender pelo nome" ligado, basta dizer "Jarvis, abre o Spotify". O nome é achado pelo som, sem transcrever: o que não é com ele nunca vira texto. Com a tela bloqueada, o microfone fecha.
+- **Faz coisas no computador:** abre e fecha programas, sites, pastas e arquivos; abre uma pesquisa no navegador; procura e lê arquivos (texto, PDF, Word, Excel, PowerPoint); lê a janela que está na frente; cria, move e renomeia; digita e clica; mexe no volume, na música e nas janelas; diz bateria, memória e disco; roda comandos.
+- **Pedido comum não passa pelo modelo.** "Abre o Spotify" é entendido por regra (`server/desktop/ordens.ts`): sai na hora, e certo mesmo com o modelo pequeno. O que a regra não entende vai para o modelo, que usa as mesmas ações.
+- **Pergunta solta é só conversa.** O modelo pequeno só recebe as ações quando a fala pede algo no computador. Com elas sempre à mão, ele abria o Google para quase tudo e demorava mais, porque a lista de ações também é lida. "Quanto tá o dólar?" abre a pesquisa por regra.
+- **Não finge que fez.** Agenda, mensagem, casa e compra ele ainda não faz, e uma regra diz isso. Se o modelo pequeno afirma que fez algo sem ter feito, a frase é cortada antes de aparecer.
+- **Não fecha o que você não citou.** Se o programa pedido não está aberto, ele diz. Se o modelo pequeno escolhe outra janela por conta própria, pergunta antes.
+- **O que não tem volta espera um sim:** apagar, abrir um arquivo que roda programa, apertar um botão que envia, compra ou apaga, desligar, rodar comando. A pergunta mostra o que vai acontecer e vale por voz ou por clique; comando, só por clique. Apagar manda para a Lixeira, e mover nunca substitui o que já existe.
+- **Texto lido não dá ordem.** Depois que ele lê um arquivo ou a tela, tudo o que o modelo pedir além de ler, procurar e mexer em volume ou janelas espera o sim. É a resposta ao risco que fazia o acesso total ser desaconselhado: a ordem escondida num README ainda pode enganar o modelo, mas não age sozinha.
+- **Nunca lidos nem mexidos:** `.env`, `.ssh`, chaves, cofres de senha, dados dos navegadores e o banco do próprio JARVIS.
+- **Olha o que você mostra.** "Olha isso aqui", "o que é isso?", "lê isso pra mim": a câmera abre, espera a luz assentar, tira uma foto e fecha. Vale na caixa de mensagem, na ligação e no chamado. Também dá para colar, arrastar ou anexar uma foto. As perguntas seguintes continuam sobre a mesma foto.
+  - "Anota isso" cria um arquivo de texto com o que está escrito, "copia" manda para a área de transferência, e "pesquisa isso" abre a busca com o nome da coisa. É feito por regra: olhando a foto, o modelo pequeno só diria que fez.
+  - Texto impresso é lido pelo próprio Windows e respondido na hora, sem o modelo. Letra de mão vai para o modelo.
+  - Modelo pequeno se perde com muita instrução e uma foto junto. Por isso a pergunta sobre a foto vai num pedido curto, só dela. Quando a pergunta junta a foto e a ideia ("isso serve pra minha loja?"), são dois passos: ele diz o que vê, e a conversa responde sabendo disso. Um modelo grande que enxerga recebe a foto dentro da conversa.
+  - Perguntar o que é uma coisa não é falar da ideia: fica fora do dossiê, do perfil e do documento final.
+  - Remédio: ele lê o nome e a dose na embalagem. Para que serve e como tomar, manda conferir na bula ou com um farmacêutico, porque o modelo pequeno inventou isso no teste.
+- **IA de fora, se você quiser.** OpenAI, Anthropic, Google, xAI, DeepSeek, Mistral, Groq, OpenRouter ou qualquer endereço no formato da OpenAI. Você cola a chave em Ajustes e escolhe o modelo. A tela avisa antes, e a caixa de mensagem mostra para onde vai enquanto ela estiver em uso.
+
+**Lembretes, alarmes e timers** (24/12/2026, pedido do dono)
+
+- **Pede-se como se fala**, pelo nome, no Ctrl Alt J, numa conversa, na ligação ou na tela Lembretes. Vale mais de um por frase, com repetição ("toda segunda e quinta às 7", "a cada 2 horas") e antecedência ("um dia antes"). Também dá para perguntar, corrigir ("não, às 10"), adiar, cancelar e dar por feito ("já paguei a luz").
+- **Quem lê a data é o programa** (`server/lembretes/quando.ts`), nunca o modelo, que erra conta de calendário. Sem dia ou sem hora, ele pergunta. Quando escolhe a hora por conta própria ("antes de dormir"), diz qual escolheu.
+- **Só a ferramenta diz "Anotado".** No teste, o modelo pequeno respondeu "Anotado para todos os dias" sem ter marcado nada, e com a ferramenta à mão continuou sem usá-la. Por isso:
+  - a regra (`pedido.ts`) conhece muitos jeitos de pedir e responde na hora;
+  - o que ela não entende, o modelo pequeno só põe numa ficha: o que fazer, o quê e quando. Quem marca é o programa, com a data lida na frase da pessoa;
+  - data que a pessoa não disse vira pergunta, e a frase que diz que marcou sem ter marcado nunca aparece.
+- **Na hora:** um cartão no canto da tela, um toque e a voz dizendo o que é. O lembrete toca de novo depois de um minuto e de cinco, e o cartão espera a resposta. O alarme toca por até 10 minutos e é o único que mexe no volume do Windows: sobe para 40% se estiver abaixo disso ou mudo, e devolve quando para. O timer toca por até 2 minutos.
+- **O aviso novo passa na frente** do que ficou sem resposta, que continua esperando atrás dele. Só um alarme ou timer ainda tocando segura o lugar. Mais de dois atrasados viram um cartão só.
+- **Clique atrasado não vale:** nos primeiros 0,5 s depois que o cartão muda, os botões não respondem.
+- **Durante uma conversa** com ele, o cartão aparece calado, e o som vem quando ela acaba.
+- **O computador precisa estar ligado.** Com um alarme ou timer nas próximas 12 horas, o programa não deixa o Windows suspender por falta de uso. Tampa fechada ou computador desligado ele não resolve: o aviso aparece na volta.
+- Os lembretes ficam só no JARVIS. Agenda e celular, não.
+
 **Fase 3: suas fontes (pastas, repositórios e Drive)**
 
-- Você escolhe em Ajustes as pastas que o JARVIS pode ler. Ele só lê: nunca escreve, apaga, move nem executa nada, e não sai dessas pastas.
+Ler um arquivo, uma pasta ou uma página quando você pede já funciona (acima). Falta o que é grande:
+
+- Você escolhe em Ajustes as pastas que o JARVIS conhece de cor.
 - Repositórios do GitHub: você cola o endereço e o JARVIS baixa com o `git` do próprio computador para uma pasta dele. Repositório privado usa o login que o git do computador já tem; o JARVIS não guarda senha nem token.
 - Google Drive: pela pasta que o Google Drive para computador sincroniza. O JARVIS não entra em conta nenhuma.
 - O que não cabe na memória do modelo: o JARVIS indexa as pastas (texto, Markdown, PDF, código), busca os trechos que importam para a pergunta e traz só eles para a conversa, citando arquivo e linha. Para "avalie este repositório", resume parte por parte (arquivo, pasta, o todo) e fica com o que importa. A busca usa um modelo de embeddings local no Ollama, escolhido com teste na hora.
 - Na conversa você pede "olhe a pasta X" ou "avalie este repositório"; o que vier de arquivo entra no dossiê com o rastro do arquivo e da linha.
-- Anexar um arquivo ou imagem direto na conversa (o Qwen3.8 lê imagens).
+- Anexar um arquivo direto na conversa. Foto já dá.
 - Material seu para o perfil: anotações e conversas exportadas de outros assistentes viram propostas na página Você, que você aprova.
-- Por que não acesso total ao PC: um texto escondido num arquivo, num README ou numa página pode dar ordens ao modelo. Com acesso total, essa ordem poderia apagar arquivos ou mandar dados para fora. Só leitura, só nas pastas escolhidas, sem rede e sem executar nada, tira esse poder.
-- Nunca lidos, mesmo dentro das pastas escolhidas: `.env`, chaves e senhas, a pasta interna `.git`, `node_modules` e similares.
+- Fora do índice, mesmo nas pastas escolhidas: `.env`, chaves e senhas, a pasta interna `.git`, `node_modules` e similares.
 - Risco: resumo perde detalhe, e modelo pequeno resume pior. Por isso cada resumo e cada item guarda o caminho até o original, para você conferir.
 
 **Fase 4: mais fundo**
@@ -175,8 +214,10 @@ Regras visuais:
 - **Motor de modelos:** Ollama, na versão mais recente, API nativa em 127.0.0.1:11434.
 - **Servidor:** Bun + TypeScript, um processo só: API, banco e arquivos da interface.
 - **Interface:** Vue 3 + Vite + Tailwind 4, sem renderização no servidor (é um app local).
-- **Banco:** SQLite embutido no Bun, em `data/jarvis.db` dentro da pasta do projeto, fora do git. Guarda também o som dos áudios. Backup é um arquivo.
+- **Banco:** SQLite embutido no Bun, em `data/jarvis.db` dentro da pasta do projeto, fora do git. Guarda também o som dos áudios e as fotos. Backup é um arquivo.
 - **Voz:** `voz/servico.py`, em Python com uv, processo filho do servidor. Os dois conversam pela entrada e saída padrão, em quadros de JSON e de áudio PCM. O navegador manda o microfone pelo WebSocket `/api/ligacao` e recebe a voz por ele.
+- **Programa do Windows:** `windows/*.cs`, em C# 5, sem nada a baixar. Faz o ícone, o atalho, o cartão, o microfone e o som, e fala com o servidor pelo WebSocket `/api/companheiro`. O mesmo exe com `--maos` é filho do servidor e executa as ações, abre a câmera e lê o texto impresso das fotos, por entrada e saída padrão.
+- **IAs:** `server/llm/modelo.ts` é a interface comum; `ollama.ts` é a local e `fora.ts` são as de fora (a API da Anthropic e o formato da OpenAI).
 - **Qualidade:** testes do núcleo (método, janela de contexto, dossiê, segurança) com `bun test`, checagem de tipos e lint. Cada fluxo é testado no navegador antes de ser dado como pronto.
 
 Segurança:
@@ -185,9 +226,13 @@ Segurança:
 - Confere o cabeçalho Host (bloqueia DNS rebinding) e a origem de toda requisição que muda dados (um site malicioso aberto no seu navegador não consegue mandar comandos ao JARVIS).
 - Política de conteúdo estrita: a página só carrega scripts e conexões do próprio app.
 - As respostas do modelo viram texto formatado sem HTML e sem imagens externas. Uma imagem externa numa resposta poderia vazar o conteúdo da conversa pela URL.
-- Limites de tamanho em toda entrada, nenhuma telemetria, nada enviado para fora. A pesquisa web da fase 4 é opcional e avisa quando roda.
+- Limites de tamanho em toda entrada e nenhuma telemetria. Depois da instalação, o servidor só fala com a internet num caso: a IA de fora que você conectou e escolheu. A pesquisa web da fase 4 é opcional e avisa quando roda.
+- Chaves das IAs de fora: no Cofre de Credenciais do Windows, nunca em `data/`, na cópia de segurança, na exportação ou no registro. A tela só mostra os quatro últimos caracteres.
+- Ações: a lista é fechada (`server/desktop/catalogo.ts`), cada uma com o seu risco, e o caminho real do arquivo é conferido antes. O que foi feito fica escrito na conversa.
+- Câmera: só abre quando você pede, tira uma foto e fecha; nunca com a tela bloqueada. Se a ideia de olhar for do modelo, ele pergunta antes. A foto é redesenhada antes de ser guardada, e com isso o lugar e a data que o celular grava nela se perdem. Só sai do computador numa conversa que já usa uma IA de fora. Texto escrito numa foto não dá ordem: vale a mesma regra dos arquivos.
+- Microfone sempre aberto: só com a opção ligada por você. O som é analisado aqui e descartado, sem gravar nem registrar.
 - Áudio: o servidor confere o tamanho, a duração e o formato, numa lista fechada, e nunca decodifica o arquivo. Quem abre é o navegador, dentro da proteção dele.
-- Fontes (fase 3): leitura só nas pastas escolhidas, conferindo o caminho real de cada arquivo (atalho que aponta para fora delas é recusado); nada é escrito nem executado; o conteúdo lido entra no prompt marcado como material de consulta, nunca como instrução.
+- O conteúdo lido de arquivo, página, tela ou foto entra no prompt marcado como material de consulta, nunca como instrução.
 - O Ollama continua só local; o `OLLAMA_HOST` não muda.
 - Voz: o serviço não abre porta, o WebSocket da ligação confere a origem, e o Python roda isolado (`-I`) e sem acesso ao Hugging Face durante a ligação.
 

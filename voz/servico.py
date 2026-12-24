@@ -21,6 +21,7 @@ Outros modos, para o instalador:
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import re
@@ -57,6 +58,15 @@ CONECTORES = (
 def normalizar(texto: str) -> str:
     sem_acento = "".join(c for c in unicodedata.normalize("NFD", texto) if unicodedata.category(c) != "Mn")
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", "", sem_acento.lower())).strip()
+
+
+def limpar(texto: str) -> str:
+    """Tira as sobras do começo: o ponto final do trechinho e o código que o modelo inventa, como RKA4JL.
+
+    Só números ficam: "12345" é alguém contando para testar o microfone.
+    """
+    texto = re.sub(r"\s+", " ", texto.replace("<unk>", " ")).strip().lstrip(".,;:!? ")
+    return re.sub(r"^(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,} ?(?=\w|$)", "", texto)
 
 
 def termina_aberta(texto: str) -> bool:
@@ -131,6 +141,9 @@ def opcoes_onnx(otimizar: bool):
     # Sem isto, processador sem VNNI (quase todo notebook) estoura as contas de 8 bits
     # e o reconhecimento devolve lixo.
     opcoes.add_session_config_entry("session.x64quantprecision", "1")
+    # Entre uma conta e outra, os núcleos descansam em vez de girar à toa: o mesmo tempo, com
+    # menos da metade do processador, que sobra para o modelo de linguagem.
+    opcoes.add_session_config_entry("session.intra_op.allow_spinning", "0")
     nivel = ort.GraphOptimizationLevel
     opcoes.graph_optimization_level = nivel.ORT_ENABLE_EXTENDED if otimizar else nivel.ORT_DISABLE_ALL
     return opcoes
@@ -266,19 +279,24 @@ class Transcritor:
 
     COM_TRECHO_ATE_S = 20.0
     PAUSA_S = 0.3
+    PAUSA_MAIOR_S = 1.5
 
     def __init__(self, modelo, prefixo, np):
         self.np = np
         self.modelo = modelo
         self.com_tempos = modelo.with_timestamps()
         self.fila = ThreadPoolExecutor(max_workers=1, thread_name_prefix="parakeet")
-        self.prefixo = np.concatenate([prefixo, np.zeros(int(self.PAUSA_S * TAXA_MIC), dtype=np.float32)])
+        self.prefixo = self._com_pausa(prefixo, self.PAUSA_S)
+        self.prefixo_longe = self._com_pausa(prefixo, self.PAUSA_MAIOR_S)
         self.ultimo_tempo = 0.0
         self._prender_ao_portugues()
 
+    def _com_pausa(self, prefixo, segundos: float):
+        return self.np.concatenate([prefixo, self.np.zeros(int(segundos * TAXA_MIC), dtype=self.np.float32)])
+
     def _prender_ao_portugues(self) -> None:
         asr = self.modelo.asr
-        proibidos = self.np.zeros(asr._vocab_size, dtype=self.np.float32)
+        proibidos = self.proibidos = self.np.zeros(asr._vocab_size, dtype=self.np.float32)
         for ident, sinal in asr._vocab.items():
             if any(c.isalpha() and c.lower() not in LETRAS for c in sinal):
                 proibidos[ident] = -1e9
@@ -293,19 +311,236 @@ class Transcritor:
     def pedir(self, audio) -> Future:
         return self.fila.submit(self.transcrever, audio)
 
-    def transcrever(self, audio) -> dict:
+    def pedir_fala(self, audio) -> Future:
+        return self.fila.submit(self.entender, audio)
+
+    def entender(self, audio) -> dict:
+        """Como transcrever, para quando há alguém falando: um texto vazio ganha outra chance.
+
+        Palavra solta com gente ao fundo ou voz distante às vezes volta vazia; com o trechinho
+        mais longe, uma parte aparece. Sem o trechinho apareceria mais, só que em inglês e errado.
+        """
+        r = self.transcrever(audio)
+        if r["texto"] or len(audio) >= self.COM_TRECHO_ATE_S * TAXA_MIC:
+            return r
+        outra = self.transcrever(audio, self.prefixo_longe)
+        return {"texto": outra["texto"], "segundos": round(r["segundos"] + outra["segundos"], 2)}
+
+    def transcrever(self, audio, prefixo=None) -> dict:
         inicio = time.perf_counter()
         if len(audio) < self.COM_TRECHO_ATE_S * TAXA_MIC:
-            r = self.com_tempos.recognize(self.np.concatenate([self.prefixo, audio]), sample_rate=TAXA_MIC)
-            corte = len(self.prefixo) / TAXA_MIC - 0.1
+            prefixo = self.prefixo if prefixo is None else prefixo
+            r = self.com_tempos.recognize(self.np.concatenate([prefixo, audio]), sample_rate=TAXA_MIC)
+            corte = len(prefixo) / TAXA_MIC - 0.1
             texto = "".join(s for s, t in zip(r.tokens or [], r.timestamps or []) if t >= corte)
         else:
             texto = self.modelo.recognize(audio, sample_rate=TAXA_MIC)
         self.ultimo_tempo = time.perf_counter() - inicio
-        # Sobras possíveis no começo: o ponto final do trechinho e o código que o modelo inventa.
-        texto = re.sub(r"\s+", " ", texto.replace("<unk>", " ")).strip().lstrip(".,;:!? ")
-        texto = re.sub(r"^(?=[A-Z0-9]*\d)[A-Z0-9]{5,} ?(?=\w|$)", "", texto)
-        return {"texto": texto, "segundos": round(self.ultimo_tempo, 2)}
+        return {"texto": limpar(texto), "segundos": round(self.ultimo_tempo, 2)}
+
+
+class Nome:
+    """Acha o nome do assistente pelo som.
+
+    Procurar no texto não serve: o reconhecimento quase nunca escreve "Jarvis"; sai "já vi",
+    "Javis", "Charles". Aqui a conta é outra: quanto cai a nota do modelo quando ele é obrigado a
+    escrever o nome, em vez do que preferia para aquele mesmo som? Perto de zero, foi o nome.
+    """
+
+    QUADRO_S = 0.08  # cada passo do codificador
+    OUVE_S = 1.5  # basta o começo da fala
+    ADIANTE = 8  # o nome pode vir depois de um "oi" ou de um "bom dia" (0,64 s)
+    MELHORES = 3  # começos que valem a conta inteira
+    CORTES = {"baixa": -8.0, "normal": -12.0, "alta": -16.0}
+    ACENTOS = str.maketrans("aeiou", "áéíóú")
+
+    def __init__(self, transcritor: Transcritor, np):
+        self.np = np
+        self.transcritor = transcritor
+        self.asr = transcritor.modelo.asr
+        self.vocab = {sinal: ident for ident, sinal in self.asr._vocab.items()}
+        self.vazio = self.asr._blank_idx
+        self.nome = ""
+        self.corte = self.CORTES["normal"]
+        self.grupos: list = []
+        self.janela = 12
+        self.prefixo = transcritor.prefixo
+        self.inicio = round(len(self.prefixo) / TAXA_MIC / self.QUADRO_S)
+        self.antes = None  # o que o modelo lembra ao fim do trechinho
+
+    def escolher(self, nome: str, sensibilidade: str) -> None:
+        self.corte = self.CORTES.get(sensibilidade, self.CORTES["normal"])
+        nome = re.sub(r"[^\w ]", "", nome.lower()).strip()
+        if nome == self.nome:
+            return
+        self.nome = nome
+        por_tamanho: dict = {}
+        for grafia in self.grafias(nome):
+            for pecas in self.pecas(" " + grafia)[:2]:
+                por_tamanho.setdefault(len(pecas), set()).add(tuple(pecas))
+        self.grupos = [sorted(g) for g in por_tamanho.values()]
+        # Um nome comprido leva mais tempo para ser dito.
+        self.janela = min(24, max(12, round(len(nome) * 1.8)))
+
+    def grafias(self, nome: str) -> list:
+        """Como o modelo pode ouvir o nome: com acento numa vogal, ou sem o r de fim de sílaba."""
+        nome = nome.capitalize()
+        jeitos = [nome]
+        if nome.isascii():
+            primeira = re.search(r"[aeiou]", nome, re.IGNORECASE)
+            if primeira:
+                i = primeira.start()
+                acento = nome[i].lower().translate(self.ACENTOS)
+                jeitos.append((nome[:i] + acento + nome[i + 1 :]).capitalize())
+        return list(dict.fromkeys(jeitos + [re.sub(r"(?<=[aeiouáéíóú])r(?=[^aeiouáéíóúr\s])", "", j) for j in jeitos]))
+
+    def pecas(self, texto: str) -> list:
+        """As maneiras mais curtas de montar o texto com os pedaços que o modelo conhece."""
+        melhores: list = [[] for _ in texto] + [[[]]]
+        for i in range(len(texto) - 1, -1, -1):
+            achadas = [
+                [self.vocab[texto[i:j]], *resto]
+                for j in range(i + 1, len(texto) + 1)
+                if texto[i:j] in self.vocab
+                for resto in melhores[j]
+            ]
+            melhores[i] = sorted(achadas, key=len)[:3]
+        return melhores[0]
+
+    def pedir(self, audio) -> Future:
+        return self.transcritor.fila.submit(self.procurar, audio)
+
+    def procurar(self, audio) -> tuple:
+        """(o nome foi dito?, a nota, onde ele acaba, em amostras)."""
+        som = self.codificar(audio[: int(self.OUVE_S * TAXA_MIC)])
+        if self.antes is None:
+            vazio = self.codificar(self.np.zeros(TAXA_MIC // 2, dtype=self.np.float32))
+            passos = self.livre(vazio, 0, self.vazio, self.asr._create_state())
+            self.antes = next(p for p in passos if p[0] >= self.inicio - 1)[2:]
+        passos = self.livre(som, max(0, self.inicio - 1), *self.antes)
+        nota, fim = self.comparar(som, passos)
+        return nota >= self.corte, nota, max(0, round((fim - self.inicio) * self.QUADRO_S * TAXA_MIC))
+
+    def codificar(self, audio):
+        np = self.np
+        onda = np.concatenate([self.prefixo, audio])[None, :]
+        saida, tamanho = self.asr._encode(*self.asr._preprocessor(onda, np.array([onda.shape[1]], dtype=np.int64)))
+        return saida[0, : tamanho[0]]
+
+    def rodar(self, som, sinais, estado):
+        """As notas para cada quadro e cada sinal de cada sequência: (lote, quadros, sinais, vocabulário + pulos)."""
+        np = self.np
+        saida, um, dois = self.asr._decoder_joint.run(
+            ["outputs", "output_states_1", "output_states_2"],
+            {
+                "encoder_outputs": som.transpose(0, 2, 1).astype(np.float32),
+                "targets": np.array(sinais, dtype=np.int32),
+                "target_length": np.full(len(sinais), len(sinais[0]), dtype=np.int32),
+                "input_states_1": estado[0],
+                "input_states_2": estado[1],
+            },
+        )
+        return saida, (um, dois)
+
+    def notas(self, saida):
+        """Logaritmo das probabilidades do vocabulário e dos pulos."""
+        np = self.np
+        n = self.asr._vocab_size
+
+        def log(x):
+            topo = x.max(-1, keepdims=True)
+            return x - topo - np.log(np.exp(x - topo).sum(-1, keepdims=True))
+
+        return log(saida[..., :n]), log(saida[..., n:])
+
+    def livre(self, som, t: int, anterior: int, estado) -> list:
+        """O melhor palpite do modelo: (quadro, nota até ali, último sinal, estado) a cada passo."""
+        passos, nota, seguidos = [], 0.0, 0
+        while t < len(som):
+            saida, novo = self.rodar(som[None, t : t + 1], [[anterior]], estado)
+            sinais, pulos = self.notas(saida[0, 0, 0])
+            sinal, pulo = int((sinais + self.transcritor.proibidos).argmax()), int(pulos.argmax())
+            passos.append((t, nota, anterior, estado))
+            nota += float(sinais[sinal] + pulos[pulo])
+            if sinal != self.vazio:
+                anterior, estado, seguidos = sinal, novo, seguidos + 1
+            if pulo > 0 or sinal == self.vazio or seguidos >= 10:
+                t += max(1, pulo)
+                seguidos = 0
+        passos.append((len(som), nota, anterior, estado))
+        return passos
+
+    def comparar(self, som, passos: list) -> tuple:
+        """A menor perda de nota ao escrever o nome a partir de cada começo possível, e onde ele acaba."""
+        np = self.np
+        comecos = [p for p in passos if p[0] <= self.inicio + self.ADIANTE and p[0] < len(som) - 2]
+        if not comecos or not self.grupos:
+            return -1e9, 0
+        quadros = np.array([p[0] for p in passos])
+        acumulada = np.array([p[1] for p in passos])
+        largura = self.janela
+        folga = np.concatenate([som, np.zeros((largura, som.shape[1]), dtype=som.dtype)])
+        pulos_max = 5
+        comecos = self.promissores(folga, comecos, quadros, acumulada)
+        melhor, melhor_fim = -1e9, 0
+        for grupo in self.grupos:
+            tamanho = len(grupo[0])
+            lote = [(c, g) for c in comecos for g in grupo]
+            saida, _ = self.rodar(
+                np.stack([folga[c[0] : c[0] + largura] for c, _ in lote]),
+                [[c[2], *g] for c, g in lote],
+                tuple(np.concatenate([c[3][i] for c, _ in lote], axis=1) for i in (0, 1)),
+            )
+            sinais, pulos = self.notas(saida)
+            cabe = np.array([len(som) - c[0] for c, _ in lote])
+            alvo = np.array([g for _, g in lote])
+            linha = np.arange(len(lote))
+            # nota[u][t]: a melhor forma de ter escrito u pedaços do nome ao chegar no quadro t.
+            nota = np.full((tamanho + 1, largura + pulos_max, len(lote)), -1e9)
+            nota[0, 0] = 0.0
+            for u in range(tamanho + 1):
+                for t in range(largura):
+                    aqui = np.where(t < cabe, nota[u, t], -1e9)
+                    if aqui.max() < -1e8:
+                        continue
+                    nada = aqui + sinais[:, t, u, self.vazio]
+                    for d in range(1, pulos_max):
+                        nota[u, t + d] = np.maximum(nota[u, t + d], nada + pulos[:, t, u, d])
+                    if u < tamanho:
+                        sinal = aqui + sinais[linha, t, u, alvo[:, u]]
+                        for d in range(pulos_max):
+                            nota[u + 1, t + d] = np.maximum(nota[u + 1, t + d], sinal + pulos[:, t, u, d])
+            for i, (c, _) in enumerate(lote):
+                passo = np.arange(1, largura + pulos_max)
+                perda = nota[tamanho, 1:, i] - (np.interp(c[0] + passo, quadros, acumulada) - c[1])
+                k = int(perda.argmax())
+                if perda[k] > melhor:
+                    melhor, melhor_fim = float(perda[k]), c[0] + k + 1
+        return melhor, melhor_fim
+
+
+    def promissores(self, folga, comecos: list, quadros, acumulada) -> list:
+        """Os começos em que o primeiro pedaço do nome custa menos: a conta inteira é cara."""
+        np = self.np
+        if len(comecos) <= self.MELHORES:
+            return comecos
+        largura = self.janela
+        primeiros = sorted({g[0] for grupo in self.grupos for g in grupo})
+        saida, _ = self.rodar(
+            np.stack([folga[c[0] : c[0] + largura] for c in comecos]),
+            [[c[2]] for c in comecos],
+            tuple(np.concatenate([c[3][i] for c in comecos], axis=1) for i in (0, 1)),
+        )
+        sinais, pulos = self.notas(saida[:, :, 0])
+        nota = np.full((len(comecos), largura + 5), -1e9)
+        nota[:, 0] = 0.0
+        for t in range(largura):
+            nada = nota[:, t] + sinais[:, t, self.vazio]
+            for d in range(1, 5):
+                nota[:, t + d] = np.maximum(nota[:, t + d], nada + pulos[:, t, d])
+        livre = np.stack([np.interp(c[0] + np.arange(largura), quadros, acumulada) - c[1] for c in comecos])
+        custo = (nota[:, :largura] - livre + sinais[:, :, primeiros].max(-1)).max(-1)
+        return [comecos[i] for i in np.argsort(-custo)[: self.MELHORES]]
 
 
 class Ouvido:
@@ -326,12 +561,19 @@ class Ouvido:
     FIM_ABERTA_MS = 1800  # terminou em "e", "mas", vírgula: espera mais
     MAX_FALA_S = 45
     PARCIAL_S = 0.9
+    # Esperando o nome.
+    PRE_NOME_MS = 200
+    PROCURA_MS = 1500  # quanto da fala ouvir antes de procurar o nome nela
+    RESPIRO_MS = 300  # uma pausa destas, e a próxima palavra pode ser o nome
+    DESTAQUE_DB = 8.0  # sem pausa, com a TV ligada: alguém falou bem mais alto que o resto
+    DESCANSO_MS = 2500
 
     def __init__(self, saida: Saida, transcritor: Transcritor, detector: Detector, np):
         self.saida = saida
         self.transcritor = transcritor
         self.np = np
         self.detector = detector
+        self.nome = Nome(transcritor, np)
         self.modo = "maos-livres"
         self.mudo = False
         self.assistente_falando = False
@@ -353,6 +595,10 @@ class Ouvido:
         self.limite: int | None = None
         self.parcial: Future | None = None
         self.ultimo_parcial = time.monotonic()
+        self.chamado = False  # esta fala começou pelo nome
+        self.busca: Future | None = None
+        self.fundo_db: float | None = None
+        self.desde_busca = 0
 
     # Comandos
 
@@ -362,7 +608,9 @@ class Ouvido:
         if "mudo" in cmd and bool(cmd["mudo"]) != self.mudo:
             self.mudo = bool(cmd["mudo"])
             self.zerar()
-        if "modo" in cmd and cmd["modo"] in ("maos-livres", "aperte") and cmd["modo"] != self.modo:
+        if "nome" in cmd:
+            self.nome.escolher(str(cmd["nome"]), str(cmd.get("sensibilidade", "normal")))
+        if "modo" in cmd and cmd["modo"] in ("maos-livres", "aperte", "espera") and cmd["modo"] != self.modo:
             self.modo = cmd["modo"]
             self.zerar()
 
@@ -398,8 +646,89 @@ class Ouvido:
                         self.fala_ms += PEDACO_MS
                     self.talvez_parcial()
                 continue
-            self.passo(pedaco, prob)
+            if self.modo == "espera":
+                self.esperar(pedaco, prob)
+            else:
+                self.passo(pedaco, prob)
         self.checar_final()
+
+    # Esperando o nome: o que se diz perto do microfone não vira texto nem sai daqui.
+
+    def esperar(self, pedaco, prob: float) -> None:
+        self.desde_busca += PEDACO_MS
+        if self.estado != "nome":
+            self.pre.append(pedaco)
+            self.seguidos = self.seguidos + 1 if prob >= self.LIMIAR else 0 if prob < self.SILENCIO else self.seguidos
+            self.silencio_ms = 0 if prob >= self.SILENCIO else self.silencio_ms + PEDACO_MS
+            if self.silencio_ms >= self.RESPIRO_MS:
+                self.estado = "silencio"
+            if self.seguidos >= self.INICIO and (self.estado == "silencio" or self.destaque()):
+                self.estado = "nome"
+                self.fala = [(p, True) for p in list(self.pre)[-(self.PRE_NOME_MS // PEDACO_MS + self.seguidos) :]]
+                self.silencio_ms = 0
+                self.busca = None
+            return
+
+        self.fala.append((pedaco, prob >= self.SILENCIO))
+        self.silencio_ms = 0 if prob >= self.SILENCIO else self.silencio_ms + PEDACO_MS
+        if self.busca is None:
+            if len(self.fala) * PEDACO_MS >= self.PROCURA_MS or self.silencio_ms >= self.PALPITE_MS:
+                self.busca = self.nome.pedir(self.np.concatenate([p for p, _ in self.fala]))
+                self.desde_busca = 0
+            return
+        if not self.busca.done():
+            return
+        busca, self.busca = self.busca, None
+        try:
+            achou, _, fim = busca.result()
+        except Exception as erro:
+            achou, fim = False, 0
+            self.saida.evento(ev="erro", mensagem=f"Falha ao procurar o nome: {erro}")
+        if achou:
+            self.atender(fim)
+            return
+        # Não era com ele: esquece o que ouviu e espera a pessoa respirar.
+        self.medir_fundo()
+        self.estado = "fundo"
+        self.fala = []
+        self.seguidos = 0
+
+    def atender(self, fim: int) -> None:
+        """Disseram o nome. O resto da mesma frase já é o pedido, e segue como uma fala comum."""
+        resto = [(p, voz) for i, (p, voz) in enumerate(self.fala) if (i + 1) * PEDACO > fim]
+        if resto and fim % PEDACO:
+            primeiro = resto[0][0].copy()
+            primeiro[: fim % PEDACO] = 0
+            resto[0] = (primeiro, resto[0][1])
+        calado = self.silencio_ms
+        self.modo = "maos-livres"
+        self.zerar()
+        self.chamado = True
+        self.estado = "fala"
+        self.fala = [p for p, _ in resto]
+        self.fala_ms = sum(PEDACO_MS for _, voz in resto if voz)
+        self.silencio_ms = min(calado, len(resto) * PEDACO_MS)
+        self.saida.evento(ev="chamou")
+        if self.fala_ms < self.MIN_FALA_MS and self.silencio_ms >= self.PALPITE_MS:
+            self.saida.evento(ev="descartado", motivo="nome")
+            self.zerar()
+            return
+        self.saida.evento(ev="fala_inicio", durante_voz=False)
+
+    def volume(self, pedacos) -> float:
+        np = self.np
+        return 10 * float(np.log10(np.mean(np.concatenate(pedacos) ** 2) + 1e-9))
+
+    def medir_fundo(self) -> None:
+        self.fundo_db = self.volume([p for p, voz in self.fala if voz] or [p for p, _ in self.fala])
+
+    def destaque(self) -> bool:
+        """No meio de uma conversa que não para, alguém começou a falar bem mais alto."""
+        return (
+            self.fundo_db is not None
+            and self.desde_busca >= self.DESCANSO_MS
+            and self.volume(list(self.pre)[-self.INICIO :]) >= self.fundo_db + self.DESTAQUE_DB
+        )
 
     def passo(self, pedaco, prob: float) -> None:
         if self.estado == "silencio":
@@ -435,12 +764,12 @@ class Ouvido:
             self.finalizar()
             return
         if self.silencio_ms >= self.PALPITE_MS and self.palpite is None and self.fala_ms >= self.MIN_FALA_MS:
-            self.palpite = self.transcritor.pedir(self.audio())
+            self.palpite = self.transcritor.pedir_fala(self.audio())
             self.saida.evento(ev="fala_pausa")
         if self.silencio_ms < self.FIM_MS:
             return
         if self.fala_ms < self.MIN_FALA_MS:
-            self.saida.evento(ev="descartado", motivo="curta")
+            self.saida.evento(ev="descartado", motivo="nome" if self.chamado else "curta")
             self.zerar()
             return
         if self.palpite is None:
@@ -490,15 +819,15 @@ class Ouvido:
 
     def finalizar(self, pronto: Future | None = None) -> None:
         """Encerra a fala atual e já volta a ouvir: o texto sai quando ficar pronto."""
-        futuro = pronto or self.transcritor.pedir(self.audio())
+        futuro = pronto or self.transcritor.pedir_fala(self.audio())
         duracao = round(len(self.fala) * PEDACO_MS / 1000, 1)
-        self.pendentes.append((futuro, duracao))
+        self.pendentes.append((futuro, duracao, self.chamado))
         self.saida.evento(ev="fala_fim", segundosFala=duracao)
         self.zerar()
 
     def checar_final(self) -> None:
         while self.pendentes and self.pendentes[0][0].done():
-            futuro, duracao = self.pendentes.popleft()
+            futuro, duracao, chamado = self.pendentes.popleft()
             try:
                 resultado = futuro.result()
             except Exception as erro:
@@ -506,7 +835,7 @@ class Ouvido:
                 continue
             texto = resultado["texto"]
             if not normalizar(texto):
-                self.saida.evento(ev="descartado", motivo="ruido", texto=texto)
+                self.saida.evento(ev="descartado", motivo="nome" if chamado else "ruido", texto=texto)
                 continue
             self.saida.evento(ev="final", texto=texto, segundosFala=duracao, segundosTranscricao=resultado["segundos"])
 
@@ -519,6 +848,8 @@ class Ditado:
     PAUSA_MS = 320
     PARAGRAFO_MS = 2500  # pausa longa: o assunto respirou, e o texto também
     BUSCA_S = 4.0
+    SOM_MIN_DB = -50.0  # abaixo disto, nem o trecho mais alto é alguém falando
+    INSISTE_ATE_S = 60.0
 
     def __init__(self, saida: Saida, transcritor: Transcritor, detector: Detector, np):
         self.saida = saida
@@ -527,6 +858,7 @@ class Ditado:
         self.np = np
         self.fila = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ditado")
         self.cancelados: set = set()
+        self.certeza = 0.0  # o mais perto de fala que o detector chegou neste áudio
 
     def pedir(self, ident: int, pcm: bytes) -> None:
         self.fila.submit(self.transcrever, ident, pcm)
@@ -539,26 +871,60 @@ class Ditado:
         inicio = time.perf_counter()
         try:
             audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-            texto, pos = "", 0
+            texto, pos, total_voz = "", 0, 0
+            self.certeza = 0.0
             while pos < len(audio):
                 if ident in self.cancelados:
                     return
-                fim, tem_fala, pausa_longa = self.cortar(audio, pos)
-                if tem_fala:
-                    parte = self.transcritor.pedir(audio[pos:fim]).result()["texto"]
+                fim, voz_ms, pausa_longa = self.cortar(audio, pos)
+                if voz_ms:
+                    total_voz += voz_ms
+                    parte = self.transcritor.pedir_fala(audio[pos:fim]).result()["texto"]
                     if parte:
                         texto += parte + ("\n\n" if pausa_longa else " ")
                 pos = fim
                 self.saida.evento(ev="transcricao", id=ident, feito=round(pos / len(audio), 3))
             texto = re.sub(r" *\n\n *", "\n\n", texto).strip()
-            self.saida.evento(ev="transcricao_fim", id=ident, texto=texto, segundos=round(time.perf_counter() - inicio, 2))
+            volume = self.volume(audio)
+            if not total_voz and volume > self.SOM_MIN_DB:
+                texto = self.insistir(ident, audio)
+            self.saida.evento(
+                ev="transcricao_fim",
+                id=ident,
+                texto=texto,
+                segundos=round(time.perf_counter() - inicio, 2),
+                volume=round(volume, 1),
+                fala=round(self.certeza, 2),
+                voz=round(total_voz / 1000, 1),
+            )
         except Exception as erro:
             self.saida.evento(ev="transcricao_erro", id=ident, mensagem=str(erro))
         finally:
             self.cancelados.discard(ident)
 
+    def volume(self, audio) -> float:
+        """O volume do décimo de segundo mais alto, em dB."""
+        np = self.np
+        bloco = TAXA_MIC // 10
+        n = len(audio) // bloco
+        energia = float((audio[: n * bloco].reshape(n, bloco) ** 2).mean(axis=1).max()) if n else 0.0
+        return 10 * float(np.log10(energia + 1e-9))
+
+    def insistir(self, ident: int, audio) -> str:
+        """Há som, mas o detector não achou fala: aí quem decide é o reconhecimento.
+
+        O detector perde palavra curta e voz que ele estranha ("oi" pode ficar no limite).
+        """
+        parte = int(self.PARTE_MAX_S * TAXA_MIC)
+        textos = []
+        for i in range(0, min(len(audio), int(self.INSISTE_ATE_S * TAXA_MIC)), parte):
+            if ident in self.cancelados:
+                break
+            textos.append(self.transcritor.pedir(audio[i : i + parte]).result()["texto"])
+        return " ".join(t for t in textos if t)
+
     def cortar(self, audio, pos: int):
-        """Onde a parte que começa em pos acaba: (fim, tem fala, acaba numa pausa longa).
+        """Onde a parte que começa em pos acaba: (fim, ms de voz nela, acaba numa pausa longa).
 
         De preferência na última pausa antes do limite; sem pausa, no ponto mais quieto perto dele.
         """
@@ -568,7 +934,8 @@ class Ditado:
         probs = np.array([p for _, p in self.detector.alimentar(trecho)], dtype=np.float32)
         ultimo = pos + len(trecho) >= len(audio)
         if not len(probs):
-            return len(audio), False, False
+            return len(audio), 0, False
+        self.certeza = max(self.certeza, float(probs.max()))
         quieto = probs < Ouvido.SILENCIO
         corte, i = None, 0
         while i < len(probs):
@@ -580,27 +947,27 @@ class Ditado:
                 j += 1
             duracao = (j - i) * PEDACO_MS
             meio = (i + j) // 2
-            fala_antes = self.tem_fala(probs[:i])
-            if fala_antes and duracao >= self.PARAGRAFO_MS and j < len(probs):
-                return pos + meio * PEDACO, True, True
+            if duracao >= self.PARAGRAFO_MS and j < len(probs) and (voz_ms := self.voz_ms(probs[:i])):
+                return pos + meio * PEDACO, voz_ms, True
             if duracao >= self.PAUSA_MS and meio * PEDACO_MS >= self.PARTE_MIN_S * 1000:
                 corte = meio
             i = j
         if ultimo:
-            return len(audio), self.tem_fala(probs), False
+            return len(audio), self.voz_ms(probs), False
         if corte is None:
             busca = int(self.BUSCA_S * 1000 / PEDACO_MS)
             corte = len(probs) - busca + int(np.argmin(np.convolve(probs[-busca:], np.ones(3) / 3, "same")))
-        return pos + max(1, corte) * PEDACO, self.tem_fala(probs[:corte]), False
+        return pos + max(1, corte) * PEDACO, self.voz_ms(probs[:corte]), False
 
     @staticmethod
-    def tem_fala(probs) -> bool:
+    def voz_ms(probs) -> int:
+        """Quanto há de voz, em ms; zero se ela nunca se firma."""
         seguidos = 0
         for p in probs:
             seguidos = seguidos + 1 if p >= Ouvido.LIMIAR else 0
             if seguidos >= Ouvido.INICIO:
-                return True
-        return False
+                return int((probs >= Ouvido.SILENCIO).sum()) * PEDACO_MS
+        return 0
 
 
 # Falar
@@ -667,7 +1034,20 @@ class Voz:
         self.sinal = threading.Condition()
         # Com a pessoa falando por cima, a síntese espera: o processador fica para ouvir.
         self.segurando = False
-        threading.Thread(target=self.laco, name="pocket", daemon=True).start()
+        self.encerrada = False
+        self.linha = threading.Thread(target=self.laco, name="pocket", daemon=True)
+        self.linha.start()
+
+    def encerrar(self) -> None:
+        """Devolve a memória: quem espera o nome só precisa ouvir."""
+        self.calar()
+        with self.sinal:
+            self.encerrada = True
+            self.sinal.notify_all()
+        self.linha.join(timeout=5)
+        self.estados.clear()
+        self.guardadas.clear()
+        self.modelo = None
 
     def estado(self, voz: str):
         voz = voz if voz in VOZES else VOZES[0]
@@ -725,8 +1105,10 @@ class Voz:
     def laco(self) -> None:
         while True:
             with self.sinal:
-                while self.segurando or not (self.fila or self.depois):
+                while not self.encerrada and (self.segurando or not (self.fila or self.depois)):
                     self.sinal.wait()
+                if self.encerrada:
+                    return
                 if self.fila:
                     pedido = self.fila.popleft()
                     # O pedido de uma fala que já foi calada não apaga o aviso de parar da atual.
@@ -868,8 +1250,16 @@ def servir(args) -> None:
                 elif not carregando:
                     carregando = True
                     threading.Thread(target=preparar_voz, name="carregar-voz", daemon=True).start()
+            elif nome == "adiantar_voz":
+                # Só a biblioteca, que demora a abrir e ocupa pouco. O modelo entra na hora de falar.
+                if voz is None and not carregando:
+                    threading.Thread(target=importar_pocket, name="adiantar-voz", daemon=True).start()
             elif voz is None:
                 continue
+            elif nome == "soltar_voz":
+                voz.encerrar()
+                voz = None
+                gc.collect()
             elif nome == "falar":
                 voz.pedir(int(cmd["id"]), str(cmd["texto"]), str(cmd.get("voz", VOZES[0])), float(cmd.get("velocidade", 1.0)))
             elif nome == "aquecer":

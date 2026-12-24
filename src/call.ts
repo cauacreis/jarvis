@@ -1,7 +1,8 @@
 import { reactive } from 'vue'
 import type { CallClientMessage, CallMode, CallServerMessage, CallState } from '@shared/types'
+import { CALL_CAMERA, closeCamera, openCamera, snap } from './camera'
 import { applyLiveChat, loadSession, store } from './store'
-import { toast } from './ui'
+import { toast, toastError } from './ui'
 
 // A ligação no navegador: o microfone vai para o servidor em quadros de 20 ms
 // (16 kHz), e a voz do assistente volta em pedaços de cada frase, que tocam emendados à
@@ -18,6 +19,8 @@ export const call = reactive({
   partial: '',
   notice: null as string | null,
   startedAt: 0,
+  /** Tirando a foto do que está na câmera agora. */
+  looking: false,
 })
 
 /** Para a forma de onda: o microfone e a voz do assistente. */
@@ -152,6 +155,9 @@ function onMessage(message: CallServerMessage) {
     case 'aviso':
       call.notice = message.texto
       break
+    case 'olhar':
+      void show()
+      break
     case 'erro':
       call.phase = 'erro'
       call.notice = message.mensagem
@@ -249,6 +255,36 @@ export function press(down: boolean) {
   send({ type: 'apertar', baixo: down })
 }
 
+/** Com a câmera aberta, o que a pessoa mostra entra na conversa quando a fala pede. */
+export async function showCamera(on: boolean) {
+  if (!on) {
+    closeCamera(CALL_CAMERA)
+    send({ type: 'camera', on: false })
+    return
+  }
+  try {
+    await openCamera(CALL_CAMERA, () => send({ type: 'camera', on: false }))
+    if (call.sessionId) send({ type: 'camera', on: true })
+    else closeCamera(CALL_CAMERA)
+  } catch (error) {
+    toastError(error)
+  }
+}
+
+/** O servidor pediu a imagem de agora. Sem ela, ele precisa saber logo, para dizer o que houve. */
+async function show() {
+  call.looking = true
+  try {
+    const photo = await snap()
+    send({ type: 'imagem', id: await photo.send() })
+    URL.revokeObjectURL(photo.url)
+  } catch {
+    send({ type: 'imagem', id: null })
+  } finally {
+    call.looking = false
+  }
+}
+
 export function interrupt() {
   send({ type: 'interromper' })
 }
@@ -271,6 +307,7 @@ function cleanup() {
   if (ticker) window.clearInterval(ticker)
   ticker = null
   stopPlayback()
+  closeCamera(CALL_CAMERA)
   for (const track of micStream?.getTracks() ?? []) track.stop()
   micStream = null
   void captureCtx?.close().catch(() => {})

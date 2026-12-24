@@ -23,6 +23,7 @@ function upload(seconds: number, file: Uint8Array, header: Record<string, unknow
 describe('áudio na conversa', () => {
   let t: ReturnType<typeof startTestApp>
   let transcript = 'Quero abrir uma padaria com a minha irmã.'
+  let volume = -14.2
   let heard = 0
   const prepared: string[] = []
   const sound = new Uint8Array([1, 2, 3, 4, 5, 250, 251])
@@ -39,7 +40,7 @@ describe('áudio na conversa', () => {
       heard = pcm.byteLength
       yield { done: 0.4, text: null }
       if (transcript === 'quebra') throw new Error('detalhe interno')
-      yield { done: 1, text: transcript }
+      yield { done: 1, text: transcript, volume, speech: 0.41, voiced: 0 }
     },
   } as unknown as Partial<VoiceService>
 
@@ -110,7 +111,11 @@ describe('áudio na conversa', () => {
 
   test('sem fala ou com falha, avisa e não guarda nada', async () => {
     transcript = '  '
-    expect(await t.events(await post(upload(1, sound)))).toContainEqual({ type: 'error', message: 'Não ouvi nenhuma fala nesse áudio.' })
+    expect(await t.events(await post(upload(4, sound)))).toContainEqual({ type: 'error', message: 'Ouvi o som, mas não entendi nenhuma palavra. Tente gravar de novo.' })
+    // O registro explica a falha com números, sem som nem palavra.
+    expect(t.logs.at(-1)).toBe('áudio sem texto: 4.0 s, 0 s de voz, volume -14.2 dB, certeza de fala 0.41')
+    volume = -63
+    expect(await t.events(await post(upload(1, sound)))).toContainEqual({ type: 'error', message: 'O áudio veio sem som. Confira o microfone e grave de novo.' })
     transcript = 'quebra'
     const failed = await t.events(await post(upload(1, sound)))
     // O detalhe técnico fica no registro, não na tela.

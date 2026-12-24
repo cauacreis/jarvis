@@ -1,24 +1,36 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from 'bun'
 import { mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join, normalize as normalizePath, sep } from 'node:path'
+import { readRepeat } from '../shared/calendario'
 import {
   DEPTH_CHOICES,
   CONTEXT_SIZES,
   DEFAULT_ASSISTANT_NAME,
   DOSSIER_SECTIONS,
+  HANDS_MODES,
+  IMAGE_SIDE,
+  IMAGE_SMALL_SIDE,
   LIMITS,
+  ONLY_PHOTO,
   PATH_STATUSES,
   PROFILE_KINDS,
   QUICK_ACTION_LABELS,
   QUICK_ACTIONS,
+  isOutside,
+  PROVIDER_IDS,
+  REMINDER_KINDS,
+  SENSITIVITIES,
   VOICES,
   type AudioEvent,
+  type CompanionSettings,
   type DossierEdit,
   type HardwareInfo,
   type InstalledModel,
   type ProfileData,
   type Project,
   type PullEvent,
+  type Reminder,
+  type ReminderList,
   type SessionDetail,
   type SessionStatus,
   type Settings,
@@ -32,10 +44,15 @@ import {
   type StatusInfo,
   type TuneResult,
 } from '../shared/types'
-import type { Config } from './config'
+import { DEFAULT_PORT, type Config } from './config'
 import { backupTo, openDatabase, validateBackupFile } from './db/database'
 import { publicSession, Repo, type SessionRow } from './db/repo'
 import { exportConversations, IMPORT_LIMIT_BYTES, importConversations, NOT_AN_EXPORT, parseConversationsFile } from './db/transfer'
+import { Actions } from './desktop/acoes'
+import { Companion, parseCompanionMessage } from './desktop/companheiro'
+import { Confirmations } from './desktop/confirmacao'
+import { Refusal, WindowsHands, type Hands } from './desktop/maos'
+import { normalizeHotkey } from './desktop/teclas'
 import { EventBus } from './events'
 import {
   boolean,
@@ -50,22 +67,34 @@ import {
   Router,
   text,
 } from './http'
+import { fromCamera, IMAGE_UPLOAD_LIMIT, legible, parseImageUpload, type CameraPhoto } from './imagem'
 import { applyEdit, DossierEditError, isDossierEmpty } from './jarvis/dossier'
 import { Engine } from './jarvis/engine'
+import { type About, readSentence } from './lembretes/ferramentas'
+import { MAX_REMINDERS, Reminders } from './lembretes/lembretes'
+import { asksForReminder } from './lembretes/pedido'
+import { readWhen } from './lembretes/quando'
 import { attachment, datasetJsonl, sessionMarkdown, slugify } from './jarvis/export'
 import { apresentacaoAbertura, chatSystemPrompt, formatDate } from './jarvis/prompts'
 import { detectMachine } from './llm/hardware'
-import { isAbortError, Ollama, OllamaError } from './llm/ollama'
+import { systemKeys, type KeyStore } from './llm/chaves'
+import { checkAddress, Outside, routeModels, type OutsideDeps } from './llm/fora'
+import { isAbortError, ModelError, sees } from './llm/modelo'
+import { Ollama } from './llm/ollama'
 import { measureModel, recommend } from './llm/speed'
-import { EXTRACTION_SAMPLING, pickTier, qualityRank, samplingFor, thinkParam, tierModels } from './llm/tiers'
+import { EXTRACTION_SAMPLING, EYES, pickTier, qualityRank, samplingFor, thinkParam, tierModels } from './llm/tiers'
 import { checkRequest, createGuard, withSecurityHeaders } from './security'
 import { AUDIO_UPLOAD_LIMIT, parseAudioUpload } from './voz/audio'
 import { cleanPartial, findUv, installVoice } from './voz/instalar'
 import { speakable } from './voz/fala'
+import { inWords } from './voz/numeros'
 import { Call } from './voz/ligacao'
 import { VoiceService, voicePaths } from './voz/servico'
 
 export interface CallSocketData {
+  /** Veio do ícone da bandeja, e não da janela. */
+  fromTray?: boolean
+  companion?: Companion
   sessionId: string
   call: Call | null
 }
@@ -101,7 +130,7 @@ export function wavFile(pcm: Uint8Array, rate: number): Uint8Array {
   return out
 }
 
-const CALL_MESSAGES = new Set(['mudo', 'modo', 'apertar', 'tocando', 'tocou', 'interromper', 'fim'])
+const CALL_MESSAGES = new Set(['mudo', 'modo', 'apertar', 'tocando', 'tocou', 'interromper', 'camera', 'imagem', 'fim'])
 
 /** Confere a forma de uma mensagem da tela na ligação antes de usá-la. */
 export function parseCallMessage(raw: string): CallClientMessage | null {
@@ -114,7 +143,8 @@ export function parseCallMessage(raw: string): CallClientMessage | null {
   if (!value || typeof value !== 'object') return null
   const m = value as Record<string, unknown>
   if (typeof m.type !== 'string' || !CALL_MESSAGES.has(m.type)) return null
-  if (m.type === 'mudo' && typeof m.on !== 'boolean') return null
+  if ((m.type === 'mudo' || m.type === 'camera') && typeof m.on !== 'boolean') return null
+  if (m.type === 'imagem' && m.id !== null && (typeof m.id !== 'string' || m.id.length > 64)) return null
   if (m.type === 'modo' && m.modo !== 'maos-livres' && m.modo !== 'aperte') return null
   if (m.type === 'apertar' && typeof m.baixo !== 'boolean') return null
   if ((m.type === 'tocando' || m.type === 'tocou') && !Number.isInteger(m.id)) return null
@@ -127,8 +157,20 @@ const GB = 1024 ** 3
 const gb = (bytes: number) => Math.round((bytes / GB) * 10) / 10
 /** Os áudios das conversas moram no banco, então a cópia de segurança pode crescer bastante. */
 export const RESTORE_LIMIT = 2 * GB
-/** Um áudio transcrito que não virou mensagem em um dia não vai virar mais. */
-const STALE_AUDIO_MS = 24 * 60 * 60_000
+/** Um áudio cujo trecho mais alto fica abaixo disto não tem ninguém falando. */
+const SILENT_DB = -50
+/** Um áudio ou uma foto que não virou mensagem em um dia não vai virar mais. */
+const STALE_MS = 24 * 60 * 60_000
+/** Ler o texto impresso de uma foto leva um décimo de segundo. Se passar disto, a foto segue sem ele. */
+const READ_PHOTO_MS = 1500
+
+/** Os já feitos que a tela mostra. */
+const DONE_SHOWN = 20
+const WHEN_MISSING = {
+  quando: 'Não entendi quando. Tente "amanhã às 9" ou "daqui a 20 minutos".',
+  hora: 'Falta a hora. Tente "amanhã às 9".',
+  passou: 'Essa hora já passou.',
+}
 
 const defaultLog: Log = (message, error) => console.error(`[jarvis] ${message}`, error ?? '')
 
@@ -155,16 +197,55 @@ function parseEdit(body: Record<string, unknown>): DossierEdit {
   }
 }
 
-export function createApp(config: Config, log: Log = defaultLog, deps: { voice?: VoiceService } = {}): App {
+export interface AppDeps {
+  voice?: VoiceService
+  hands?: Hands
+  keys?: KeyStore
+  outsideUrls?: OutsideDeps['baseUrls']
+  /** O relógio dos lembretes, para os testes. */
+  now?: () => Date
+}
+
+export function createApp(config: Config, log: Log = defaultLog, deps: AppDeps = {}): App {
   mkdirSync(config.dataDir, { recursive: true })
   const dbFile = join(config.dataDir, 'jarvis.db')
   const backupsDir = join(config.dataDir, 'backups')
   let db = openDatabase(dbFile, backupsDir)
   let repo = new Repo(db)
   const ollama = new Ollama(config.ollamaUrl)
+  const outside = new Outside({
+    // Um JARVIS de teste, em outra porta, não enxerga as chaves do de verdade.
+    keys: deps.keys ?? systemKeys(config.port === DEFAULT_PORT ? 'JARVIS' : `JARVIS-${config.port}`),
+    address: () => repo.getSettings().outsideAddress,
+    baseUrls: deps.outsideUrls,
+  })
   const events = new EventBus()
-  const engine = new Engine({ repo: () => repo, ollama, events, keepAlive: config.keepAlive, dossierDelayMs: config.dossierDelayMs, log })
-  const guard = createGuard(config.port, config.devOrigins, ['/api/restore', '/api/audios'])
+  const hands = deps.hands ?? new WindowsHands(config.programExe, log)
+  const confirmations = new Confirmations(events)
+  const reminders = new Reminders({ repo: () => repo, now: deps.now, log })
+  const actions: Actions = new Actions({
+    hands,
+    closed: config.closedFolders,
+    fixed: config.fixedFolders,
+    confirmations,
+    settings: () => repo.getSettings(),
+    camera: { live: () => activeCall?.call.showing ?? false, eyes: () => engine.eyes(), shoot: takePhoto },
+    reminders,
+    about: aboutReminder,
+    portable: () => companion?.portable ?? false,
+    log,
+  })
+  const engine: Engine = new Engine({
+    repo: () => repo,
+    models: routeModels(ollama, outside),
+    actions,
+    events,
+    eyes: localEyes,
+    keepAlive: config.keepAlive,
+    dossierDelayMs: config.dossierDelayMs,
+    log,
+  })
+  const guard = createGuard(config.port, config.devOrigins, ['/api/restore', '/api/audios', '/api/imagens'])
   const router = new Router()
 
   // As peças não mudam com o app aberto; a memória livre muda, e é relida a cada 10 min
@@ -184,8 +265,60 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
   const voice = deps.voice ?? new VoiceService(voicePathsAll, log)
   let installingVoice: AbortController | null = null
   let activeCall: { call: Call; ws: ServerWebSocket<CallSocketData> } | null = null
+  let companion: Companion | null = null
   cleanPartial(voicePathsAll)
-  repo.deleteStaleAudios(new Date(Date.now() - STALE_AUDIO_MS))
+  repo.deleteStaleAudios(new Date(Date.now() - STALE_MS))
+  repo.deleteStaleImages(new Date(Date.now() - STALE_MS))
+  reminders.subscribe(() => events.emit({ type: 'reminders' }))
+  reminders.start()
+
+  // Lembretes
+
+  /** Do que se falava quando a pessoa disse "me lembra disso". */
+  function aboutReminder(sessionId: string): About {
+    const session = repo.getSession(sessionId)
+    const before = repo.listMessages(sessionId).findLast((m) => m.role === 'user' && !asksForReminder(m.content))
+    return { sessionId: session?.kind === 'ideia' && !session.quick ? session.id : null, title: session?.title ?? '', before: before?.content ?? '' }
+  }
+
+  function requireReminder(id: string): Reminder {
+    const reminder = reminders.get(id)
+    if (!reminder) throw new HttpError(404, 'Esse lembrete não está mais marcado.')
+    return reminder
+  }
+
+  // Fotos
+
+  /** O modelo deste computador que vê fotos: o indicado para isso ou, sem ele, o melhor que houver. */
+  async function localEyes(): Promise<string | null> {
+    const rank = (name: string) => (name === EYES ? -1 : qualityRank(name))
+    for (const { name } of (await ollama.tags()).toSorted((a, b) => rank(a.name) - rank(b.name))) {
+      if (sees(await ollama.show(name))) return name
+    }
+    return null
+  }
+
+  /** Na ligação com a câmera aberta, a imagem é a que a pessoa está vendo na tela. Fora dela, a câmera abre só para a foto. */
+  async function takePhoto(): Promise<string> {
+    if (activeCall?.call.showing) {
+      const shown = await activeCall.call.photo()
+      if (shown && repo.hasPendingImage(shown)) return shown
+      throw new Refusal('Não recebi a imagem da câmera. Tente de novo.')
+    }
+    const photo = fromCamera(await hands.ask<CameraPhoto>('foto', { lado: IMAGE_SIDE, menor: IMAGE_SMALL_SIDE }))
+    if (!photo) throw new Refusal('A câmera devolveu uma imagem com defeito. Tente de novo.')
+    return repo.insertImage(photo)
+  }
+
+  /** O texto impresso na foto, lido pelo próprio Windows. Sem ele, o modelo lê sozinho. */
+  async function printedText(photo: Uint8Array): Promise<string> {
+    if (!hands.ready) return ''
+    const read = hands.ask<{ texto: string }>('texto-da-imagem', { imagem: Buffer.from(photo).toString('base64') }).then(
+      (r) => legible(r.texto),
+      () => '',
+    )
+    return Promise.race([read, Bun.sleep(READ_PHOTO_MS).then(() => '')])
+  }
 
   function voiceStatus(): VoiceStatus {
     const info = voice.info()
@@ -247,7 +380,11 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     const settings = repo.getSettings()
     let modelInstalled = false
     let thinking = false
-    if (version && settings.model) {
+    const eyes = await engine.eyes().catch(() => null)
+    if (isOutside(settings.model)) {
+      modelInstalled = await outside.isConnected(settings.model)
+      thinking = true
+    } else if (version && settings.model) {
       try {
         modelInstalled = (await ollama.tags()).some((t) => t.name === settings.model)
         if (modelInstalled) thinking = (await ollama.show(settings.model)).capabilities.includes('thinking')
@@ -258,12 +395,47 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     const status: StatusInfo = {
       ollama: { up: version !== null, version },
       settings,
+      outside: isOutside(settings.model) ? Outside.nameOf(settings.model) : null,
       modelInstalled,
       thinking,
+      eyes,
+      eyesToGet: eyes ? null : EYES,
       pendingProfile: repo.countProfile('proposto'),
       voiceInstalled: voice.missing().length === 0,
+      handsReady: hands.ready,
+      companion: companion?.status() ?? null,
+      confirmations: confirmations.list(),
     }
     return json(status)
+  })
+
+  // O sim ou o não da pessoa para algo que ele quer fazer no computador.
+  router.post('/api/confirmacoes/:id', async (req, params) => {
+    const body = await readJson(req)
+    if (!confirmations.answer(params.id as string, boolean(body.sim, 'sim'), 'clique')) throw new HttpError(404, 'Essa pergunta já foi respondida ou venceu.')
+    return json({ ok: true })
+  })
+
+  // Ligar junto com o Windows: quem muda é o programa da bandeja, que responde como ficou.
+  router.post('/api/inicio', async (req) => {
+    const body = await readJson(req)
+    if (!companion) throw new HttpError(409, 'O ícone do JARVIS perto do relógio não está ligado. Abra o JARVIS pelo atalho e tente de novo.')
+    companion.setStartup(boolean(body.on, 'on'))
+    return json({ ok: true })
+  })
+
+  // O que se escreve na tela inicial pode ser um pedido, e não o começo de uma conversa.
+  router.post('/api/entender', async (req) => {
+    const body = await readJson(req)
+    const written = text(body.texto, 'texto', LIMITS.message)
+    return json({ pedido: actions.isOrder(written) })
+  })
+
+  // A conversa dos pedidos rápidos. Nasce no primeiro uso.
+  router.post('/api/rapida', async (req) => {
+    await readJson(req)
+    actions.prepare()
+    return json(sessionDetail(repo.quickSession().id))
   })
 
   router.get('/api/hardware', async (_req, _params, url) => json(await hardware(url.searchParams.has('atualizar'))))
@@ -323,7 +495,8 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
       await ollama.unload(model)
       numCtx = Math.max(8192, Math.floor(numCtx / 2))
     }
-    repo.updateSettings({ model, numCtx: result.numCtx, tuned: result })
+    repo.updateSettings({ model, localModel: model, numCtx: result.numCtx, tuned: result })
+    events.emit({ type: 'status' })
     return json(result)
   })
 
@@ -489,7 +662,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
             reject(new HttpError(500, event.mensagem))
           }
         })
-        voice.send({ cmd: 'falar', id, texto: speakable(text), voz: name, velocidade: speed })
+        voice.send({ cmd: 'falar', id, texto: inWords(speakable(text)), voz: name, velocidade: speed })
       })
       return new Response(wavFile(pcm, 24_000), { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } })
     } finally {
@@ -504,7 +677,14 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     const patch: Partial<Settings> = {}
     if (body.model !== undefined) {
       const model = text(body.model, 'model', 200)
-      if (!(await ollama.tags()).some((t) => t.name === model)) throw new HttpError(400, 'Esse modelo não está instalado.')
+      if (isOutside(model)) {
+        if (!(await outside.has(model))) throw new HttpError(400, 'Esse modelo não está disponível na IA conectada.')
+        const { model: current } = repo.getSettings()
+        if (current && !isOutside(current)) patch.localModel = current
+      } else {
+        if (!(await ollama.tags()).some((t) => t.name === model)) throw new HttpError(400, 'Esse modelo não está instalado.')
+        patch.localModel = model
+      }
       patch.model = model
     }
     if (body.numCtx !== undefined) {
@@ -533,7 +713,63 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
       if (v.mode !== undefined) next.mode = oneOf(v.mode, ['maos-livres', 'aperte'] as const, 'voice.mode')
       patch.voice = next
     }
-    return json(repo.updateSettings(patch))
+    if (body.camera !== undefined) patch.camera = boolean(body.camera, 'camera')
+    if (body.speakReminders !== undefined) patch.speakReminders = boolean(body.speakReminders, 'speakReminders')
+    if (body.hands !== undefined) patch.hands = oneOf(body.hands, HANDS_MODES, 'hands')
+    if (body.companion !== undefined) {
+      if (!body.companion || typeof body.companion !== 'object' || Array.isArray(body.companion)) throw new HttpError(400, 'Campo inválido: companion')
+      const c = body.companion as Record<string, unknown>
+      const next: CompanionSettings = { ...repo.getSettings().companion }
+      if (c.answerByName !== undefined) next.answerByName = boolean(c.answerByName, 'companion.answerByName')
+      if (c.sensitivity !== undefined) next.sensitivity = oneOf(c.sensitivity, SENSITIVITIES, 'companion.sensitivity')
+      if (c.hotkey !== undefined) {
+        const typed = optionalText(c.hotkey, 'companion.hotkey', 40)
+        const hotkey = typed ? normalizeHotkey(typed) : ''
+        if (hotkey === null) throw new HttpError(400, 'Use Ctrl, Alt ou Win junto de outra tecla, como Ctrl+Alt+J.')
+        next.hotkey = hotkey
+      }
+      patch.companion = next
+    }
+    const updated = repo.updateSettings(patch)
+    if (patch.companion || patch.assistantName) companion?.refresh()
+    events.emit({ type: 'status' })
+    return json(updated)
+  })
+
+  // IAs de fora. A chave entra aqui e vai direto para o cofre do Windows: nenhuma rota a devolve.
+
+  router.get('/api/ias', async () => json(await outside.providers()))
+
+  router.get('/api/ias/:ia/modelos', async (_req, params, url) => {
+    const ia = oneOf(params.ia, PROVIDER_IDS, 'ia')
+    return json(await outside.models(ia, url.searchParams.has('atualizar')))
+  })
+
+  router.post('/api/ias/:ia', async (req, params) => {
+    const ia = oneOf(params.ia, PROVIDER_IDS, 'ia')
+    const body = await readJson(req)
+    const key = optionalText(body.key, 'key', 500)
+    const address = ia === 'outra' ? checkAddress(text(body.address, 'address', 300)) : ''
+    if (!key && ia !== 'outra') throw new HttpError(400, 'Cole a chave para conectar.')
+    if (!/^[\x21-\x7e]*$/.test(key)) throw new HttpError(400, 'Essa chave tem um espaço ou um caractere estranho no meio. Copie e cole de novo.')
+    const models = await outside.connect(ia, key, address).catch((error: unknown) => {
+      // A pessoa já está em Ajustes, colando a chave.
+      if (error instanceof Error) error.message = error.message.replace('Confira em Ajustes.', 'Confira se ela foi copiada inteira.')
+      throw error
+    })
+    if (ia === 'outra') repo.updateSettings({ outsideAddress: address })
+    events.emit({ type: 'status' })
+    return json({ providers: await outside.providers(), models }, 201)
+  })
+
+  router.delete('/api/ias/:ia', async (_req, params) => {
+    const ia = oneOf(params.ia, PROVIDER_IDS, 'ia')
+    await outside.disconnect(ia)
+    const { model, localModel } = repo.getSettings()
+    // Sem a chave, a conversa volta para o modelo deste computador.
+    repo.updateSettings({ ...(ia === 'outra' ? { outsideAddress: '' } : {}), ...(model?.startsWith(`@${ia}/`) ? { model: localModel } : {}) })
+    events.emit({ type: 'status' })
+    return json(await outside.providers())
   })
 
   // Sessões
@@ -566,6 +802,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
   router.patch('/api/sessions/:id', async (req, params) => {
     const id = params.id as string
     const session = requireSession(id)
+    if (session.quick) throw new HttpError(400, 'Os pedidos rápidos ficam sempre no mesmo lugar.')
     const body = await readJson(req)
     if (body.projectId !== undefined) {
       const projectId = projectIdFrom(body.projectId)
@@ -583,10 +820,13 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     return json(publicSession(updated))
   })
 
-  router.delete('/api/sessions/:id', (_req, params, url) => {
+  router.delete('/api/sessions/:id', async (_req, params, url) => {
     const id = params.id as string
     // Ao sair da conversa, a tela pede para apagar só se ela ficou vazia.
     if (url.searchParams.has('vazia') && !isBlank(id)) return json({ ok: false })
+    // Quem está falando com ela agora, na janela ou no cartão, desliga antes.
+    if (repo.getSession(id)?.quick) await companion?.yield()
+    if (activeCall?.call.sessionId === id) await activeCall.call.end()
     engine.stop(id)
     engine.cancelBackground(id)
     if (!repo.deleteSession(id)) throw new HttpError(404, 'Sessão não encontrada.')
@@ -628,21 +868,93 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     return json({ ok: true })
   })
 
+  // Lembretes
+
+  router.get('/api/lembretes', () => json({ open: reminders.list(), done: repo.listDoneReminders(DONE_SHOWN) } satisfies ReminderList))
+
+  // O que ele entende da frase enquanto a pessoa escreve. Não marca nada.
+  router.post('/api/lembretes/ler', async (req) => {
+    const body = await readJson(req)
+    return json(readSentence(text(body.phrase, 'phrase', LIMITS.reminder * 2), reminders.now(), repo.getSettings().assistantName).map((r) => r.draft))
+  })
+
+  router.post('/api/lembretes', async (req) => {
+    const body = await readJson(req)
+    if (reminders.list().length >= MAX_REMINDERS) throw new HttpError(409, 'São lembretes demais marcados. Apague alguns primeiro.')
+    if (body.phrase === undefined) {
+      // Desfazer: volta o que foi apagado, exatamente como era.
+      const at = new Date(text(body.at, 'at', 40))
+      if (Number.isNaN(at.getTime())) throw new HttpError(400, 'Data inválida.')
+      const kind = oneOf(body.kind, REMINDER_KINDS, 'kind')
+      const repeat = readRepeat(body.repeat)
+      if (body.repeat && !repeat) throw new HttpError(400, 'Repetição inválida.')
+      const sessionId = typeof body.sessionId === 'string' ? (repo.getSession(body.sessionId)?.id ?? null) : null
+      return json([reminders.create({ kind, text: optionalText(body.text, 'text', LIMITS.reminder), at, repeat, sessionId }).reminder], 201)
+    }
+    const asked = readSentence(text(body.phrase, 'phrase', LIMITS.reminder * 2), reminders.now(), repo.getSettings().assistantName)
+    const missing = asked.find(({ draft }) => draft.missing)?.draft.missing
+    if (missing) throw new HttpError(400, WHEN_MISSING[missing])
+    return json(asked.flatMap(({ draft, whens }) => whens.map((w) => reminders.create({ kind: draft.kind, text: draft.text, at: w.at, repeat: w.repeat, sessionId: null }).reminder)), 201)
+  })
+
+  router.patch('/api/lembretes/:id', async (req, params) => {
+    const { id, kind } = requireReminder(params.id as string)
+    const body = await readJson(req)
+    const words = body.text === undefined ? undefined : optionalText(body.text, 'text', LIMITS.reminder)
+    if (body.when === undefined) return json(reminders.change(id, { text: words }))
+    const { whens, missing, rest } = readWhen(text(body.when, 'when', LIMITS.reminder), reminders.now(), { kind: kind === 'timer' ? 'timer' : 'lembrete' })
+    const next = whens[0]
+    if (next && rest) throw new HttpError(400, `Não entendi "${rest}". Aqui vai só a hora, como "amanhã às 9".`)
+    if (missing || !next || rest) throw new HttpError(400, WHEN_MISSING[missing ?? 'quando'])
+    if (whens.length > 1) throw new HttpError(400, 'Aqui cabe uma vez só. Para outra hora, marque outro lembrete.')
+    return json(reminders.change(id, { text: words, at: next.at, repeat: next.repeat }))
+  })
+
+  router.post('/api/lembretes/:id/feito', async (req, params) => {
+    await readJson(req)
+    return json(reminders.done(requireReminder(params.id as string).id))
+  })
+
+  // "Feito" sem querer.
+  router.post('/api/lembretes/:id/voltar', async (req, params) => {
+    await readJson(req)
+    const back = reminders.undo(params.id as string)
+    if (!back) throw new HttpError(404, 'Não dá mais para desfazer.')
+    return json(back)
+  })
+
+  router.post('/api/lembretes/:id/adiar', async (req, params) => {
+    await readJson(req)
+    return json(reminders.snoozeABit(requireReminder(params.id as string).id))
+  })
+
+  router.delete('/api/lembretes/:id', (_req, params) => {
+    const removed = reminders.remove(params.id as string)
+    if (!removed) throw new HttpError(404, 'Esse lembrete não está mais marcado.')
+    return json(removed)
+  })
+
   // Conversa
 
   router.post('/api/sessions/:id/messages', async (req, params) => {
     const body = await readJson(req, LIMITS.message * 4)
     const depth = oneOf(body.depth ?? 'auto', DEPTH_CHOICES, 'depth')
+    const imageId = body.image === undefined ? undefined : text(body.image, 'image', 64)
+    if (imageId && !repo.hasPendingImage(imageId)) throw new HttpError(404, 'Essa foto não está mais guardada. Escolha de novo.')
     if (body.audio !== undefined) {
       const audioId = text(body.audio, 'audio', 64)
       const transcript = repo.pendingTranscript(audioId)
       if (!transcript) throw new HttpError(404, 'Esse áudio não está mais guardado. Envie de novo.')
-      const ctx = await engine.prepareReply(params.id as string, { mode: 'new', content: transcript, depth, audioId })
+      const ctx = await engine.prepareReply(params.id as string, { mode: 'new', content: transcript, depth, audioId, imageId })
       return ndjson(engine.streamReply(ctx))
     }
     const action = body.action == null ? null : oneOf(body.action, QUICK_ACTIONS, 'action')
-    const content = action ? QUICK_ACTION_LABELS[action] : text(body.content, 'content', LIMITS.message)
-    const ctx = await engine.prepareReply(params.id as string, { mode: 'new', content, depth, action })
+    const content = action
+      ? QUICK_ACTION_LABELS[action]
+      : imageId
+        ? optionalText(body.content, 'content', LIMITS.message) || ONLY_PHOTO
+        : text(body.content, 'content', LIMITS.message)
+    const ctx = await engine.prepareReply(params.id as string, { mode: 'new', content, depth, action, imageId })
     return ndjson(engine.streamReply(ctx))
   })
 
@@ -652,7 +964,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     const upload = parseAudioUpload(new Uint8Array(await req.arrayBuffer()))
     if (activeCall) throw new HttpError(409, 'Durante a ligação, o áudio fica para depois.')
     if (voice.missing().length) throw new HttpError(409, 'A voz ainda não está instalada.')
-    repo.deleteStaleAudios(new Date(Date.now() - STALE_AUDIO_MS))
+    repo.deleteStaleAudios(new Date(Date.now() - STALE_MS))
     const ctrl = new AbortController()
     async function* run(): AsyncGenerator<AudioEvent> {
       voice.acquire()
@@ -663,7 +975,12 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
             continue
           }
           const transcript = step.text.trim().slice(0, LIMITS.message)
-          if (!transcript) throw new HttpError(422, 'Não ouvi nenhuma fala nesse áudio.')
+          if (!transcript) {
+            // Só os números que explicam a falha: nem o som nem uma palavra vão para o registro.
+            const seconds = (upload.durationMs / 1000).toFixed(1)
+            log(`áudio sem texto: ${seconds} s, ${step.voiced ?? '?'} s de voz, volume ${step.volume ?? '?'} dB, certeza de fala ${step.speech ?? '?'}`)
+            throw new HttpError(422, (step.volume ?? 0) < SILENT_DB ? 'O áudio veio sem som. Confira o microfone e grave de novo.' : 'Ouvi o som, mas não entendi nenhuma palavra. Tente gravar de novo.')
+          }
           const { mime, durationMs, peaks, file } = upload
           yield { type: 'done', audio: { id: repo.insertAudio({ mime, durationMs, peaks, transcript, data: file }), text: transcript } }
         }
@@ -684,10 +1001,30 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     return new Response(new Uint8Array(audio.data), { headers: { 'content-type': audio.mime, 'cache-control': 'no-store' } })
   })
 
+  // A foto é guardada aqui e, como o áudio, só vira mensagem depois, com o id devolvido.
+  router.post('/api/imagens', async (req) => {
+    if (Number(req.headers.get('content-length') ?? '0') > IMAGE_UPLOAD_LIMIT) throw new HttpError(413, 'A imagem é grande demais.')
+    const upload = parseImageUpload(new Uint8Array(await req.arrayBuffer()))
+    repo.deleteStaleImages(new Date(Date.now() - STALE_MS))
+    return json({ id: repo.insertImage({ ...upload, written: await printedText(upload.data) }) })
+  })
+
+  router.delete('/api/imagens/:id', (_req, params) => {
+    repo.deletePendingImage(params.id as string)
+    return json({ ok: true })
+  })
+
+  router.get('/api/messages/:id/image', (_req, params, url) => {
+    const image = repo.imageToSee(params.id as string, url.searchParams.has('pequena'))
+    if (!image) throw new HttpError(404, 'Foto não encontrada.')
+    return new Response(new Uint8Array(image.bytes), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'no-store' } })
+  })
+
   // A pessoa começou a digitar: o modelo já lê a conversa. Não espera nem falha à vista.
   router.post('/api/aquecer', async (req) => {
     const body = await readJson(req)
-    engine.readAhead(typeof body.sessao === 'string' ? body.sessao : null, typeof body.projeto === 'string' ? body.projeto : null)
+    const id = (value: unknown) => (typeof value === 'string' ? value : null)
+    engine.readAhead(id(body.sessao), id(body.projeto), id(body.imagem))
     return json({ ok: true })
   })
 
@@ -849,6 +1186,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
       renameSync(temp, dbFile)
       db = openDatabase(dbFile, backupsDir)
       repo = new Repo(db)
+      reminders.reload()
     } finally {
       rmSync(temp, { force: true })
     }
@@ -936,7 +1274,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
   function errorResponse(error: unknown): Response {
     if (error instanceof HttpError) return json({ error: error.message }, error.status)
     if (error instanceof DossierEditError) return json({ error: error.message }, 400)
-    if (error instanceof OllamaError) return json({ error: error.userMessage }, error.unavailable ? 503 : 502)
+    if (error instanceof ModelError) return json({ error: error.userMessage }, error.unavailable ? 503 : 502)
     log('erro inesperado', error)
     return json({ error: 'Algo deu errado. Tente de novo.' }, 500)
   }
@@ -956,10 +1294,47 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     return server.upgrade(req, { data: { sessionId, call: null } }) ? undefined : fail(400, 'Não consegui abrir a ligação.')
   }
 
+  /** O programa da bandeja: fica ligado o tempo todo, com o mesmo cuidado de endereço e origem. */
+  function upgradeCompanion(req: Request, server: Server<CallSocketData> | undefined): Response | undefined {
+    const fail = (status: number, error: string) => withSecurityHeaders(json({ error }, status))
+    const origin = req.headers.get('origin')
+    if (!origin || !guard.origins.has(origin)) return fail(403, 'Origem não permitida')
+    if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !server) return fail(426, 'O programa precisa de WebSocket.')
+    return server.upgrade(req, { data: { sessionId: '', call: null, fromTray: true } }) ? undefined : fail(400, 'Não consegui abrir a conexão.')
+  }
+
+  function openCompanion(ws: ServerWebSocket<CallSocketData>) {
+    void companion?.end()
+    const mine = new Companion({
+      engine,
+      repo: () => repo,
+      events,
+      confirmations,
+      voice,
+      reminders,
+      prepare: () => actions.prepare(),
+      busy: () => activeCall !== null || installingVoice !== null,
+      send: (message) => {
+        ws.send(JSON.stringify(message))
+      },
+      sendAudio: (bytes) => {
+        ws.sendBinary(bytes)
+      },
+      log,
+    })
+    ws.data.companion = mine
+    companion = mine
+    events.emit({ type: 'status' })
+  }
+
   const websocket: WebSocketHandler<CallSocketData> = {
     maxPayloadLength: 1024 * 1024,
     idleTimeout: 120,
     open(ws) {
+      if (ws.data.fromTray) {
+        openCompanion(ws)
+        return
+      }
       if (activeCall) {
         const previous = activeCall
         activeCall = null
@@ -972,6 +1347,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
         engine,
         repo: () => repo,
         events,
+        confirmations,
         voice,
         send: (message) => {
           ws.send(JSON.stringify(message))
@@ -983,10 +1359,22 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
       })
       ws.data.call = call
       activeCall = { call, ws }
-      void call.start(repo.getSettings().voice.mode)
+      const start = () => call.start(repo.getSettings().voice.mode)
+      // O microfone é um só: se a bandeja estava ouvindo, ela sai antes.
+      if (companion) void companion.yield().then(start)
+      else void start()
     },
     message(ws, message) {
-      const call = ws.data.call
+      const { call, companion: tray } = ws.data
+      if (tray) {
+        if (typeof message === 'string') {
+          const parsed = parseCompanionMessage(message)
+          if (parsed) tray.onMessage(parsed)
+        } else {
+          tray.onAudio(new Uint8Array(message.buffer, message.byteOffset, message.byteLength))
+        }
+        return
+      }
       if (!call) return
       if (typeof message === 'string') {
         const parsed = parseCallMessage(message)
@@ -996,10 +1384,19 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
       }
     },
     close(ws) {
-      const call = ws.data.call
+      const { call, companion: tray } = ws.data
+      if (tray) {
+        if (companion === tray) companion = null
+        void tray.end()
+        events.emit({ type: 'status' })
+        return
+      }
       if (!call) return
-      if (activeCall?.call === call) activeCall = null
-      void call.end()
+      const mine = activeCall?.call === call
+      if (mine) activeCall = null
+      void call.end().then(() => {
+        if (mine) companion?.refresh()
+      })
     },
   }
 
@@ -1008,6 +1405,7 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     if (denied) return withSecurityHeaders(json({ error: denied.message }, denied.status))
     const url = new URL(req.url)
     if (url.pathname === '/api/ligacao') return upgradeCall(req, url, server)
+    if (url.pathname === '/api/companheiro') return upgradeCompanion(req, server)
     try {
       if (url.pathname.startsWith('/api/')) {
         const match = router.match(req.method, url.pathname)
@@ -1029,9 +1427,13 @@ export function createApp(config: Config, log: Log = defaultLog, deps: { voice?:
     websocket,
     engine,
     close() {
+      reminders.stop()
       void activeCall?.call.end()
+      void companion?.end()
       voice.stop()
       engine.stopAll()
+      confirmations.close()
+      hands.stop()
       events.close()
       db.close()
     },

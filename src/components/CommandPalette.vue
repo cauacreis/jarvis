@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
-import { FileText, Folder, FolderPlus, MessageSquare, Search, SlidersHorizontal, SquarePen, UserRound } from 'lucide-vue-next'
+import { Bell, FileText, Folder, FolderPlus, MessageSquare, Search, SlidersHorizontal, SquarePen, UserRound } from 'lucide-vue-next'
 import type { Session } from '@shared/types'
 import { api } from '@/api'
 import { projectById, sessionTitle, store } from '@/store'
@@ -39,6 +39,7 @@ function newProject() {
 const actions: Entry[] = [
   { key: 'nova', group: 'Ações', label: 'Nova sessão', icon: SquarePen, run: () => go('/') },
   { key: 'projeto', group: 'Ações', label: 'Novo projeto', icon: FolderPlus, run: newProject },
+  { key: 'lembretes', group: 'Ações', label: 'Lembretes', icon: Bell, run: () => go('/lembretes') },
   { key: 'voce', group: 'Ações', label: 'Você', icon: UserRound, run: () => go('/voce') },
   { key: 'ajustes', group: 'Ações', label: 'Ajustes', icon: SlidersHorizontal, run: () => go('/ajustes') },
 ]

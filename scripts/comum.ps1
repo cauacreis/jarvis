@@ -62,12 +62,55 @@ function Find-Uv {
   Find-Programa 'uv' $lugares
 }
 
+# O programa que fica na bandeja do Windows (código em windows\).
+function Get-ProgramaJarvis([string]$raiz) {
+  Join-Path $raiz 'programa\JARVIS.exe'
+}
+
+# Monta o programa da bandeja com o compilador que já vem no Windows. Devolve se deu certo:
+# sem ele, o JARVIS abre só na janela, como antes.
+function New-ProgramaJarvis([string]$raiz) {
+  $net = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+  $csc = Join-Path $net 'csc.exe'
+  if (-not (Test-Path -LiteralPath $csc)) { return $false }
+  $exe = Get-ProgramaJarvis $raiz
+  $novo = Join-Path $raiz 'programa\JARVIS.novo.exe'
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $exe) | Out-Null
+  $partes = 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Web.Extensions', 'System.Xaml', 'System.Xml', 'System.IO.Compression', 'Microsoft.CSharp',
+    'PresentationCore', 'PresentationFramework', 'WindowsBase', 'UIAutomationClient', 'UIAutomationTypes',
+    'System.Runtime'
+  $opcoes = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', "/out:$novo",
+    "/win32icon:$(Join-Path $raiz 'public\icone.ico')", "/win32manifest:$(Join-Path $raiz 'windows\JARVIS.manifest')",
+    "/lib:$($net.TrimEnd('\')),$(Join-Path $net 'WPF')")
+  $opcoes += $partes | ForEach-Object { "/r:$_.dll" }
+  # A câmera e a leitura de texto em imagens são do próprio Windows (10 em diante).
+  $opcoes += 'Foundation', 'Media', 'Graphics', 'Storage', 'Globalization', 'Devices' | ForEach-Object { "/r:$(Join-Path $env:SystemRoot "System32\WinMetadata\Windows.$_.winmd")" }
+  $opcoes += Get-ChildItem -LiteralPath (Join-Path $raiz 'windows') -Filter '*.cs' | ForEach-Object { $_.FullName }
+  & $csc $opcoes | Out-Host
+  if ($LASTEXITCODE -ne 0) { return $false }
+  # Quem chama já fechou o programa: o Windows não deixa trocar um exe em uso.
+  Move-Item -LiteralPath $novo -Destination $exe -Force
+  return $true
+}
+
+# Fecha o programa da bandeja, que desliga o servidor junto. Devolve se ele estava aberto.
+function Stop-ProgramaJarvis([string]$raiz) {
+  $exe = Get-ProgramaJarvis $raiz
+  if (-not (Test-Path -LiteralPath $exe)) { return $false }
+  $aberto = { @(Get-Process -Name 'JARVIS' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) }
+  if ((& $aberto).Count -eq 0) { return $false }
+  Start-Process -FilePath $exe -ArgumentList '--sair' -Wait
+  for ($i = 0; $i -lt 60 -and (& $aberto).Count -gt 0; $i++) { Start-Sleep -Milliseconds 300 }
+  & $aberto | Stop-Process -Force -ErrorAction SilentlyContinue
+  return $true
+}
+
 # Muda quando mudam as dependências, a voz ou o código. Aí o JARVIS.cmd instala de novo.
 function Get-AssinaturaInstalacao([string]$raiz) {
   $travas = @('package.json', 'bun.lock', 'voz\pyproject.toml', 'voz\uv.lock') |
     ForEach-Object { Join-Path $raiz $_ } | Where-Object { Test-Path -LiteralPath $_ } |
     ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }
-  $codigo = @(@('server', 'shared', 'src', 'public', 'scripts') |
+  $codigo = @(@('server', 'shared', 'src', 'public', 'scripts', 'windows') |
     ForEach-Object { Join-Path $raiz $_ } | Where-Object { Test-Path -LiteralPath $_ } |
     ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File })
   $codigo += @(@('index.html', 'vite.config.ts', 'voz\servico.py') |

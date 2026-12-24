@@ -1,7 +1,7 @@
 // O ritmo da conversa: responder na hora quando dá, e avisar quando vai pensar. A escolha
 // é feita pela pergunta, sem gastar o modelo com isso: custaria o tempo que se quer poupar.
 
-import type { Depth, DepthChoice, Message, QuickAction, Settings } from '../../shared/types'
+import { isOutside, type Depth, type DepthChoice, type Message, type QuickAction, type Settings } from '../../shared/types'
 
 /** Pedidos de análise, já sem acento. Conversa solta não cai aqui. */
 const ASKS = new RegExp(
@@ -42,16 +42,19 @@ export function paceReminder(m: Pick<Message, 'content' | 'action' | 'via' | 'de
   return m.audio ? `${pace} ${AUDIO_NOTE}`.trim() : pace
 }
 
-const AUDIO_NOTE = '[Esta fala veio de um áudio transcrito e pode ter palavra trocada: na dúvida, confirme.]'
+const AUDIO_NOTE = '[Esta fala veio de um áudio transcrito e pode ter palavra trocada: se algo não fizer sentido, pergunte só sobre essa parte.]'
+
+/** Diz por onde começar. "Não repita o que eu disse" não funciona: o modelo pequeno lê em voz alta. */
+const START_WITH = 'Comece direto pela sua opinião ou pela sua pergunta'
 
 function paceOf(m: Pick<Message, 'content' | 'action' | 'via' | 'depth'>): string {
   const elaborate = m.depth === 'profundo' || needsThought(m.content, m.action)
   if (m.via === 'voz') {
     return elaborate
       ? '[Ligação: pense no que foi dito e responda em até oito frases curtas, sem listas nem títulos.]'
-      : '[Ligação: responda em até três frases curtas, sem listas nem títulos.]'
+      : `[Ligação: responda em até três frases curtas, sem listas nem títulos. ${START_WITH}.]`
   }
-  return elaborate || m.action ? '' : '[Conversa: responda em até quatro frases curtas, sem listas nem títulos, e termine com uma pergunta só.]'
+  return elaborate || m.action ? '' : `[Conversa: responda em até quatro frases curtas, sem listas nem títulos. ${START_WITH} e termine com uma pergunta só.]`
 }
 
 /** Um raciocínio típico, em palavras: serve para estimar a espera. */
@@ -67,6 +70,7 @@ export function measuredPace(settings: Settings): number | null {
 
 /** Neste computador, pensar antes de responder cabe na paciência de uma conversa? */
 export function canThink(settings: Settings, voice: boolean): boolean {
+  if (isOutside(settings.model)) return true
   const pace = measuredPace(settings)
   // Sem medição, o que conta é o modelo caber inteiro na placa de vídeo.
   if (!pace) return !voice && settings.tuned?.onGpu === 'total'
@@ -75,9 +79,13 @@ export function canThink(settings: Settings, voice: boolean): boolean {
 
 /** Computador em que reler a conversa demora: vale reler antes de a pessoa mandar a mensagem. */
 export function isSlow(settings: Settings): boolean {
+  if (isOutside(settings.model)) return false
   const pace = measuredPace(settings)
   return pace ? THINKING_WORDS / pace > TEXT_LIMIT_SECONDS : settings.tuned?.onGpu !== 'total'
 }
+
+/** Vale juntar falas antes de atualizar o dossiê: num computador lento, pelo tempo; numa IA de fora, pelo preço. */
+export const gathersForDossier = (settings: Settings) => isSlow(settings) || isOutside(settings.model)
 
 export function resolveDepth(choice: DepthChoice, elaborate: boolean, canThinkNow: boolean): Depth {
   if (choice !== 'auto') return choice
@@ -99,6 +107,8 @@ export const SPOKEN_THINKING = [
   'Peraí, deixa eu organizar as ideias.',
 ]
 export const SPOKEN_SLOW = ['Hum, deixa eu ver.', 'Tá, um segundo.', 'Certo, peraí.']
+/** Vai abrir a câmera: quem mostra algo precisa saber que é a hora de segurar firme. */
+export const SPOKEN_LOOKING = ['Deixa eu olhar.', 'Peraí, deixa eu ver.', 'Tá, segura assim que eu vou olhar.']
 export const SPOKEN_STILL = ['Ainda estou pensando, já te falo.', 'Só mais um pouquinho.', 'Estou quase lá.']
 
 export class Rotation {

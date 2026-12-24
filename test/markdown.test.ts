@@ -30,6 +30,11 @@ describe('texto do modelo na tela', () => {
     expect(html).toContain('href="https://outro.exemplo.com" target="_blank" rel="noopener noreferrer"')
   })
 
+  test('linha separada continua separada, como num bilhete copiado', () => {
+    expect(markdownToHtml('Comprar:\nleite\ncafé')).toBe('<p>Comprar:<br>\nleite<br>\ncafé</p>\n')
+    expect(markdownToHtml('Está escrito:\n\n> leite  \n> café')).toContain('<p>leite<br>\ncafé</p>')
+  })
+
   test('Markdown comum continua funcionando', () => {
     const html = markdownToHtml('## Riscos\n\n- **Caixa** curto\n- `prazo`')
     expect(html).toContain('<h2>Riscos</h2>')

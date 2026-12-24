@@ -4,33 +4,38 @@ import { useRouter } from 'vue-router'
 import { Menu } from 'lucide-vue-next'
 import { PHASE_LABELS, type DepthChoice } from '@shared/types'
 import type { Clip } from '@/audio'
+import type { Photo } from '@/camera'
 import ChatComposer from '@/components/ChatComposer.vue'
-import { assistantName, canChat, createSession, sendClip, sendMessage, store } from '@/store'
+import { assistantName, canChat, createSession, isOrderText, openQuick, sendClip, sendMessage, store } from '@/store'
 import { toastError, ui, when } from '@/ui'
 
 const router = useRouter()
 const hasIntro = computed(() => store.sessions.some((s) => s.kind === 'apresentacao'))
-const recent = computed(() => store.sessions.find((s) => s.kind === 'ideia' && s.status === 'ativa'))
+const recent = computed(() => store.sessions.find((s) => s.kind === 'ideia' && !s.quick && s.status === 'ativa'))
 const ready = computed(() => canChat())
+const companion = computed(() => (store.status?.companion ? store.status.settings.companion : null))
 
-async function start(payload: { content: string; depth: DepthChoice }) {
+async function start(payload: { content: string; depth: DepthChoice; photo: Photo | null }) {
   try {
-    const detail = await createSession('ideia')
-    void router.push(`/s/${detail.session.id}`)
-    void sendMessage(detail.session.id, payload)
+    // "Abre o Spotify" não é o começo de uma ideia: vai para os pedidos rápidos.
+    const id = !payload.photo && (await isOrderText(payload.content).catch(() => false)) ? await openQuick() : (await createSession('ideia')).session.id
+    void router.push(`/s/${id}`)
+    void sendMessage(id, payload)
   } catch (error) {
     store.drafts.nova = payload.content
+    if (payload.photo) store.photos.nova = payload.photo
     toastError(error)
   }
 }
 
-async function startWithAudio(clip: Clip, depth: DepthChoice) {
+async function startWithAudio(clip: Clip, depth: DepthChoice, photo: Photo | null) {
   try {
     const detail = await createSession('ideia')
     void router.push(`/s/${detail.session.id}`)
-    void sendClip(detail.session.id, clip, depth)
+    void sendClip(detail.session.id, clip, depth, photo)
   } catch (error) {
     store.clips.nova = clip
+    if (photo) store.photos.nova = photo
     toastError(error)
   }
 }
@@ -68,6 +73,13 @@ async function startIntro() {
           @submit="start"
           @audio="startWithAudio"
         />
+        <p v-if="companion && (companion.hotkey || companion.answerByName)" class="mt-3 px-1 text-[13px] leading-5 text-fg-3">
+          De qualquer programa:
+          <template v-if="companion.hotkey">
+            aperte <kbd v-for="k in companion.hotkey.split('+')" :key="k" class="keycap mr-1">{{ k }}</kbd>
+          </template>
+          <template v-if="companion.answerByName">{{ companion.hotkey ? 'ou diga' : 'diga' }} "{{ assistantName }}"</template>
+        </p>
 
         <div class="mt-10 flex flex-col gap-3">
           <div v-if="!hasIntro" class="flex flex-wrap items-center gap-4 rounded-2xl border hairline bg-card p-5">

@@ -5,7 +5,7 @@ import { expandUserContent, fitTranscript, parseProfileProposals } from '../serv
 import { buildWindow, estimateTokens, truncateMiddle } from '../server/jarvis/window'
 import { isIntegrated, mergeGpus, parseNvidiaSmi, parseWindowsReport, vendorOf } from '../server/llm/hardware'
 import { readNdjson } from '../server/llm/ndjson'
-import type { ModelDetails } from '../server/llm/ollama'
+import type { ModelDetails } from '../server/llm/modelo'
 import { countWords, judge, recommend } from '../server/llm/speed'
 import { pickTier, qualityRank, QUALITY_ORDER, samplingFor, thinkParam, TIERS } from '../server/llm/tiers'
 import type { GpuInfo, SpeedResult } from '../shared/types'
@@ -86,6 +86,7 @@ describe('tabela de placas', () => {
       contextLength: null,
       family: null,
       experts: null,
+      billions: null,
     })
     expect(thinkParam(details(['completion'], null), 'profundo')).toBeUndefined()
     expect(thinkParam(details(['thinking'], null), 'rapido')).toBe(false)

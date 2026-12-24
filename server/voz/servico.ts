@@ -15,7 +15,8 @@ export type VoiceEvent =
   | { ev: 'voz_falhou'; mensagem: string }
   /** Um áudio inteiro sendo transcrito: "feito" vai de 0 a 1. */
   | { ev: 'transcricao'; id: number; feito: number }
-  | { ev: 'transcricao_fim'; id: number; texto: string; segundos: number }
+  /** "volume" em dB, "fala" de 0 a 1 e "voz" em segundos: o que explica um texto vazio, sem guardar som nem palavra. */
+  | { ev: 'transcricao_fim'; id: number; texto: string; segundos: number; volume?: number; fala?: number; voz?: number }
   | { ev: 'transcricao_erro'; id: number; mensagem: string }
   | { ev: 'fala_inicio'; durante_voz: boolean }
   | { ev: 'fala_pausa' }
@@ -23,7 +24,10 @@ export type VoiceEvent =
   | { ev: 'fala_fim'; segundosFala: number }
   | { ev: 'parcial'; texto: string }
   | { ev: 'final'; texto: string; segundosFala: number; segundosTranscricao: number }
-  | { ev: 'descartado'; motivo: 'curta' | 'ruido'; texto?: string }
+  /** "nome": a pessoa só chamou, sem dizer mais nada. */
+  | { ev: 'descartado'; motivo: 'curta' | 'ruido' | 'nome'; texto?: string }
+  /** Esperando o nome, alguém o disse. O que vier na mesma frase chega como uma fala comum. */
+  | { ev: 'chamou' }
   | { ev: 'voz_inicio'; id: number; taxa: number; gasto: number }
   | { ev: 'voz_fim'; id: number; segundos: number; gasto: number }
   | { ev: 'voz_erro'; id: number; mensagem: string }
@@ -31,6 +35,18 @@ export type VoiceEvent =
   /** Um pedaço da frase; ela acaba no voz_fim. */
   | { ev: 'audio'; id: number; pcm: Uint8Array }
   | { ev: 'saiu'; codigo: number | null }
+
+/** Um passo da transcrição: o andamento, de 0 a 1, e no último o texto e o que o explica. */
+export interface TranscriptStep {
+  done: number
+  text: string | null
+  /** O volume do trecho mais alto, em dB. */
+  volume?: number
+  /** O mais perto de fala que o áudio chegou, de 0 a 1. */
+  speech?: number
+  /** Quantos segundos de voz havia. */
+  voiced?: number
+}
 
 export interface VoicePaths {
   dir: string
@@ -104,6 +120,8 @@ export class VoiceService {
   private nextTranscription = 1
   private listeners = new Set<Listener>()
   private users = 0
+  /** Alguém espera ser chamado pelo nome: o reconhecimento não desce, só a voz que fala. */
+  private keep = false
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private stderrTail: string[] = []
   private lastError: string | null = null
@@ -149,7 +167,21 @@ export class VoiceService {
     this.users = Math.max(0, this.users - 1)
     if (this.users > 0) return
     if (this.idleTimer) clearTimeout(this.idleTimer)
-    this.idleTimer = setTimeout(() => this.stop(), IDLE_STOP_MS)
+    this.idleTimer = setTimeout(() => (this.keep ? this.dropSpeech() : this.stop()), IDLE_STOP_MS)
+  }
+
+  /** Para atender pelo nome, o reconhecimento fica na memória o tempo todo. */
+  keepListening(on: boolean) {
+    if (this.keep === on) return
+    this.keep = on
+    if (!on && !this.users) this.stop()
+  }
+
+  /** Devolve a memória da voz que fala. Ela volta na próxima conversa. */
+  private dropSpeech() {
+    if (!this.speech || this.loadingSpeech) return
+    this.speech = false
+    this.send({ cmd: 'soltar_voz' })
   }
 
   /** O que falta instalar para a voz funcionar. */
@@ -195,7 +227,7 @@ export class VoiceService {
   }
 
   /** Transcreve um áudio inteiro (PCM de 16 bits, 16 kHz) e conta o andamento, de 0 a 1. */
-  async *transcribe(pcm16k: Uint8Array, signal: AbortSignal): AsyncGenerator<{ done: number; text: string | null }> {
+  async *transcribe(pcm16k: Uint8Array, signal: AbortSignal): AsyncGenerator<TranscriptStep> {
     await this.start({ speak: false })
     if (signal.aborted) return
     const id = this.nextTranscription++
@@ -222,7 +254,7 @@ export class VoiceService {
         else {
           finished = true
           if (event.ev !== 'transcricao_fim') throw new Error(event.ev === 'transcricao_erro' ? event.mensagem : this.exitMessage())
-          yield { done: 1, text: event.texto }
+          yield { done: 1, text: event.texto, volume: event.volume, speech: event.fala, voiced: event.voz }
           return
         }
       }

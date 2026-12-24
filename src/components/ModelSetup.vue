@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Download, Gauge, LoaderCircle } from 'lucide-vue-next'
-import type { HardwareInfo, InstalledModel, PullEvent, SpeedEvent, SpeedReport, SpeedResult, TuneResult } from '@shared/types'
+import type { HardwareInfo, InstalledModel, SpeedEvent, SpeedReport, SpeedResult, TuneResult } from '@shared/types'
 import { api, streamNdjson } from '@/api'
+import { useDownload } from '@/download'
 import { assistantName, loadStatus, store } from '@/store'
 import { decimalText, errorText, fullDate, gigabytes } from '@/ui'
+import DownloadBar from './DownloadBar.vue'
 
 withDefaults(defineProps<{ actionLabel?: string }>(), { actionLabel: 'Usar este modelo' })
 const emit = defineEmits<{ ready: [result: TuneResult] }>()
@@ -19,12 +21,11 @@ interface Option {
 const hardware = ref<HardwareInfo | null>(null)
 const installed = ref<InstalledModel[]>([])
 const selected = ref<string | null>(null)
-const pulling = ref<{ status: string; completed: number; total: number } | null>(null)
+const { progress: pulling, percent, transferred, start, cancel } = useDownload()
 const tuning = ref(false)
 const testing = ref<{ model: string; index: number; total: number } | null>(null)
 const rereading = ref(false)
 const error = ref<string | null>(null)
-let pullCtrl: AbortController | null = null
 let testCtrl: AbortController | null = null
 
 const report = computed<SpeedReport | null>(() => store.status?.settings.speed ?? null)
@@ -49,10 +50,7 @@ async function load(fresh = false) {
   }
 }
 onMounted(() => load())
-onBeforeUnmount(() => {
-  pullCtrl?.abort()
-  testCtrl?.abort()
-})
+onBeforeUnmount(() => testCtrl?.abort())
 
 async function reread() {
   rereading.value = true
@@ -160,56 +158,15 @@ function cancelTest() {
 
 // Download e uso
 
-const percent = computed(() => {
-  const p = pulling.value
-  if (!p || !p.total) return null
-  return Math.min(100, Math.round((p.completed / p.total) * 100))
-})
-const transferred = computed(() => {
-  const p = pulling.value
-  if (!p || !p.total) return ''
-  return `${gigabytes(p.completed / 1024 ** 3)} de ${gigabytes(p.total / 1024 ** 3)}`
-})
-
-function describe(status: string) {
-  if (status.startsWith('pulling manifest')) return 'Lendo a lista de arquivos'
-  if (status.startsWith('pulling')) return 'Baixando'
-  if (status.startsWith('verifying')) return 'Conferindo o download'
-  if (status.startsWith('writing')) return 'Finalizando'
-  if (status === 'success') return 'Pronto'
-  return status
-}
-
 async function download() {
   const name = selected.value
   if (!name) return
   error.value = null
-  const ctrl = new AbortController()
-  pullCtrl = ctrl
-  pulling.value = { status: 'Começando', completed: 0, total: 0 }
   try {
-    for await (const event of streamNdjson<PullEvent>('/api/setup/pull', { model: name }, ctrl.signal)) {
-      if (event.type === 'error') throw new Error(event.message)
-      if (event.type === 'progress' && pulling.value) {
-        pulling.value.status = describe(event.status)
-        // As camadas pequenas passam rápido; o progresso mostra a grande.
-        if (event.total && event.total > 50_000_000) {
-          pulling.value.total = event.total
-          pulling.value.completed = event.completed ?? 0
-        }
-      }
-    }
-    installed.value = await api.get<InstalledModel[]>('/api/models')
+    if (await start(name)) installed.value = await api.get<InstalledModel[]>('/api/models')
   } catch (e) {
-    if (!ctrl.signal.aborted) error.value = errorText(e)
-  } finally {
-    pulling.value = null
-    pullCtrl = null
+    error.value = errorText(e)
   }
-}
-
-function cancel() {
-  pullCtrl?.abort()
 }
 
 async function use() {
@@ -306,22 +263,7 @@ async function use() {
       </label>
     </div>
 
-    <div v-if="pulling" class="mt-5">
-      <div class="flex items-center justify-between text-[13px]">
-        <span class="text-fg-2">{{ pulling.status }}</span>
-        <span class="meta">{{ percent !== null ? `${percent}%` : '' }}</span>
-      </div>
-      <div class="mt-2 h-1 overflow-hidden rounded-full bg-fg/8">
-        <div
-          class="h-full origin-left rounded-full bg-accent transition-transform duration-300"
-          :style="{ transform: `scaleX(${(percent ?? 0) / 100})` }"
-        />
-      </div>
-      <div class="mt-2 flex items-center justify-between">
-        <span class="meta">{{ transferred }}</span>
-        <button type="button" class="btn btn-quiet btn-xs" @click="cancel">Cancelar</button>
-      </div>
-    </div>
+    <DownloadBar v-if="pulling" class="mt-5" :status="pulling.status" :percent="percent" :transferred="transferred" @cancel="cancel" />
 
     <p v-if="error" class="mt-4 text-[13px] leading-5 text-bad" role="alert">{{ error }}</p>
 

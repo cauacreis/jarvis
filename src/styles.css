@@ -241,6 +241,12 @@
     color: var(--c-fg-3);
   }
 
+  /* A chave de uma IA: escondida como senha, sem ser um campo de senha para o navegador. */
+  .oculto {
+    font-family: var(--font-mono);
+    -webkit-text-security: disc;
+  }
+
   /* O rastro: o número da fala de onde veio cada item do dossiê. */
   .rastro {
     display: inline-flex;
@@ -483,6 +489,10 @@
 .fundo-enter-from,
 .fundo-leave-to {
   opacity: 0;
+}
+/* Sumindo, o clique já é de quem está embaixo. */
+.fundo-leave-active {
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -98,6 +98,43 @@ export const MIGRATIONS: string[] = [
     data BLOB NOT NULL
   );
   `,
+  // v4: o que foi feito no computador em cada resposta, em JSON, e a conversa dos pedidos rápidos.
+  `
+  ALTER TABLE messages ADD COLUMN actions TEXT;
+  ALTER TABLE sessions ADD COLUMN quick INTEGER NOT NULL DEFAULT 0;
+  `,
+  // v5: as fotos, em JPEG: uma versão para ver e outra para um computador lento ler. "written" é
+  // o que está escrito nela, lido pelo Windows. As imagens ficam no fim, como nos áudios.
+  `
+  CREATE TABLE images (
+    id TEXT PRIMARY KEY,
+    message_id TEXT UNIQUE REFERENCES messages (id) ON DELETE CASCADE,
+    camera INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    written TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    small BLOB NOT NULL,
+    data BLOB NOT NULL
+  );
+  `,
+  // v6: lembretes, alarmes e timers. "due_at" é a vez marcada; no que se repete, a próxima, e
+  // "repeat" diz como, em JSON. Apagar a conversa em que foi pedido não apaga o lembrete.
+  `
+  CREATE TABLE reminders (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('lembrete', 'alarme', 'timer')),
+    text TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    snoozed_to TEXT,
+    repeat TEXT,
+    rang_at TEXT,
+    done_at TEXT,
+    session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX reminders_done_idx ON reminders (done_at);
+  `,
 ]
 
 export const REQUIRED_TABLES = ['sessions', 'messages', 'dossiers', 'profile_items', 'documents', 'settings', 'meta']

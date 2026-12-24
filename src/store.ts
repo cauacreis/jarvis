@@ -1,8 +1,11 @@
 import { computed, reactive } from 'vue'
+import { inFront } from '@shared/calendario'
 import {
   DEPTH_CHOICES,
   DEFAULT_ASSISTANT_NAME,
+  ONLY_PHOTO,
   QUICK_ACTION_LABELS,
+  type ActionRecord,
   type ChatEvent,
   type ConcludeEvent,
   type Depth,
@@ -15,6 +18,7 @@ import {
   type ProfileKind,
   type Project,
   type QuickAction,
+  type ReminderList,
   type ServerEvent,
   type Session,
   type SessionDetail,
@@ -24,7 +28,8 @@ import {
 } from '@shared/types'
 import { api, streamNdjson } from './api'
 import { recording, rememberAudio, uploadClip, type Clip } from './audio'
-import { errorText, toast } from './ui'
+import { rememberPhoto, type Photo } from './camera'
+import { errorText, toast, ui } from './ui'
 
 /** Uma resposta ou um encerramento chegando aos poucos. */
 export interface StreamState {
@@ -35,8 +40,30 @@ export interface StreamState {
   status: string | null
   /** A reação de quem vai pensar antes de responder. */
   notice: string | null
+  /** O que ele está fazendo no computador. */
+  actions: ActionRecord[]
   startedAt: number
   error: string | null
+}
+
+function newStream(kind: StreamState['kind'], assistantSeq: number | null = null): StreamState {
+  return {
+    kind,
+    assistantSeq,
+    thinking: '',
+    content: '',
+    status: kind === 'conclude' ? 'Preparando' : null,
+    notice: null,
+    actions: [],
+    startedAt: Date.now(),
+    error: null,
+  }
+}
+
+function putAction(live: StreamState, action: ActionRecord) {
+  const index = live.actions.findIndex((a) => a.id === action.id)
+  if (index >= 0) live.actions[index] = action
+  else live.actions.push(action)
 }
 
 export type DossierState = 'atualizando' | 'pronto' | 'erro'
@@ -57,9 +84,13 @@ export const store = reactive({
   drafts: {} as Record<string, string>,
   /** Áudio gravado ou escolhido, ainda não enviado, de cada caixa de mensagem. */
   clips: {} as Record<string, Clip>,
+  /** Foto tirada ou escolhida, ainda não enviada, de cada caixa de mensagem. */
+  photos: {} as Record<string, Photo>,
   /** Sessões em que um áudio enviado está sendo transcrito. */
   sending: {} as Record<string, { messageId: string; percent: number }>,
   profile: null as ProfileData | null,
+  reminders: { open: [], done: [] } as ReminderList,
+  remindersLoaded: false,
 })
 
 export function isBusy(sessionId: string): boolean {
@@ -68,7 +99,9 @@ export function isBusy(sessionId: string): boolean {
 }
 
 export function canChat(): boolean {
-  return !!store.status?.ollama.up && !!store.status.settings.model && store.status.modelInstalled
+  const { status } = store
+  // Uma IA de fora responde mesmo com o Ollama fechado.
+  return !!status?.settings.model && status.modelInstalled && (status.ollama.up || !!status.outside)
 }
 
 // Estado geral
@@ -124,6 +157,33 @@ export async function deleteProject(id: string) {
 
 export async function moveSession(id: string, projectId: string | null) {
   upsertSession(await api.patch<Session>(`/api/sessions/${id}`, { projectId }))
+}
+
+/** Existe uma só, que nasce no primeiro uso. */
+export async function openQuick(): Promise<string> {
+  const detail = await api.post<SessionDetail>('/api/rapida')
+  store.details[detail.session.id] = detail
+  upsertSession(detail.session)
+  return detail.session.id
+}
+
+/** É um pedido para o computador, como "abre o Spotify"? Então não precisa virar uma conversa. */
+export async function isOrderText(text: string): Promise<boolean> {
+  if (text.length > 200) return false
+  return (await api.post<{ pedido: boolean }>('/api/entender', { texto: text })).pedido
+}
+
+export async function answerConfirm(id: string, yes: boolean) {
+  try {
+    await api.post(`/api/confirmacoes/${id}`, { sim: yes })
+  } finally {
+    // Respondida aqui ou vencida: de um jeito ou de outro, sai da tela.
+    dropConfirm(id)
+  }
+}
+
+function dropConfirm(id: string) {
+  if (store.status) store.status.confirmations = store.status.confirmations.filter((c) => c.id !== id)
 }
 
 export function sessionTitle(session: Session): string {
@@ -182,6 +242,8 @@ function forgetSession(id: string) {
   delete store.streams[id]
   delete store.drafts[id]
   delete store.clips[id]
+  store.photos[id]?.drop()
+  delete store.photos[id]
 }
 
 export async function deleteSession(id: string) {
@@ -193,16 +255,18 @@ export async function deleteSession(id: string) {
 export async function dropIfBlank(id: string) {
   const detail = store.details[id]
   if (!detail || detail.messages.length || detail.session.kind !== 'ideia' || isBusy(id)) return
-  if (store.clips[id] || store.drafts[id]?.trim() || recording.key === id) return
+  if (store.clips[id] || store.photos[id] || store.drafts[id]?.trim() || recording.key === id) return
   const { ok } = await api.delete<{ ok: boolean }>(`/api/sessions/${id}?vazia=1`)
   if (ok) forgetSession(id)
 }
 
 // Conversa
 
-function blankMessage(sessionId: string, seq: number, content: string, depth: Depth, action: QuickAction | null): Message {
+function blankMessage(sessionId: string, seq: number, content: string, depth: Depth, action: QuickAction | null, photo: Photo | null = null): Message {
+  const id = `local-${Date.now()}`
+  if (photo) rememberPhoto(id, photo.url)
   return {
-    id: `local-${Date.now()}`,
+    id,
     sessionId,
     seq,
     role: 'user',
@@ -216,7 +280,9 @@ function blankMessage(sessionId: string, seq: number, content: string, depth: De
     durationMs: null,
     interrupted: false,
     via: 'texto',
+    actions: null,
     audio: null,
+    image: photo && { width: photo.width, height: photo.height, camera: photo.camera },
     rating: 0,
     correction: null,
     createdAt: new Date().toISOString(),
@@ -226,16 +292,7 @@ function blankMessage(sessionId: string, seq: number, content: string, depth: De
 /** Aplica um evento da resposta que chega pela ligação, como numa resposta digitada. */
 export function applyLiveChat(sessionId: string, event: ChatEvent) {
   if (event.type === 'start') {
-    store.streams[sessionId] = {
-      kind: 'reply',
-      assistantSeq: event.assistantSeq,
-      thinking: '',
-      content: '',
-      status: null,
-      notice: null,
-      startedAt: Date.now(),
-      error: null,
-    }
+    store.streams[sessionId] = newStream('reply', event.assistantSeq)
     store.elsewhere[sessionId] = false
     if (event.userMessage) upsertMessage(sessionId, event.userMessage)
     return
@@ -249,6 +306,12 @@ export function applyLiveChat(sessionId: string, event: ChatEvent) {
     case 'content':
       live.content += event.text
       break
+    case 'action':
+      putAction(live, event.action)
+      break
+    case 'image':
+      upsertMessage(sessionId, event.message)
+      break
     case 'done':
       upsertMessage(sessionId, event.message)
       delete store.streams[sessionId]
@@ -261,29 +324,30 @@ export function applyLiveChat(sessionId: string, event: ChatEvent) {
   }
 }
 
-async function runReply(sessionId: string, path: string, body: object, local: { messageId?: string; draft?: string; clip?: Clip }) {
+interface Local {
+  messageId?: string
+  draft?: string
+  clip?: Clip
+  photo?: Photo | null
+}
+
+async function runReply(sessionId: string, path: string, body: object, local: Local) {
   const current = store.streams[sessionId]
   if (current && !current.error) return
-  store.streams[sessionId] = {
-    kind: 'reply',
-    assistantSeq: null,
-    thinking: '',
-    content: '',
-    status: null,
-    notice: null,
-    startedAt: Date.now(),
-    error: null,
-  }
+  store.streams[sessionId] = newStream('reply')
   const live = store.streams[sessionId] as StreamState
   let started = false
   let saved = false
   try {
-    for await (const event of streamNdjson<ChatEvent>(path, body)) {
+    // Quase sempre a foto já chegou lá: o envio dela começa quando é tirada.
+    const image = local.photo ? { image: await local.photo.send() } : {}
+    for await (const event of streamNdjson<ChatEvent>(path, { ...body, ...image })) {
       switch (event.type) {
         case 'start':
           started = true
           if (local.messageId) removeMessage(sessionId, local.messageId)
           if (local.clip && event.userMessage) rememberAudio(event.userMessage.id, local.clip.url)
+          if (local.photo && event.userMessage) rememberPhoto(event.userMessage.id, local.photo.url)
           if (event.userMessage) upsertMessage(sessionId, event.userMessage)
           live.assistantSeq = event.assistantSeq
           live.notice = event.notice
@@ -293,6 +357,12 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
           break
         case 'content':
           live.content += event.text
+          break
+        case 'action':
+          putAction(live, event.action)
+          break
+        case 'image':
+          upsertMessage(sessionId, event.message)
           break
         case 'done':
           upsertMessage(sessionId, event.message)
@@ -313,6 +383,7 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
     if (local.messageId) removeMessage(sessionId, local.messageId)
     if (local.draft && !store.drafts[sessionId]) store.drafts[sessionId] = local.draft
     if (local.clip) store.clips[sessionId] = local.clip
+    if (local.photo) store.photos[sessionId] = local.photo
     toast(live.error ?? 'Não consegui enviar. Tente de novo.', 'erro')
     void loadSession(sessionId).catch(() => {})
     return
@@ -322,12 +393,14 @@ async function runReply(sessionId: string, path: string, body: object, local: { 
   void loadSessions().catch(() => {})
 }
 
-export function sendMessage(sessionId: string, input: { content?: string; action?: QuickAction; depth: DepthChoice }) {
+export function sendMessage(sessionId: string, input: { content?: string; action?: QuickAction; depth: DepthChoice; photo?: Photo | null }) {
   const detail = store.details[sessionId]
+  const photo = input.photo ?? null
   const content = input.action ? QUICK_ACTION_LABELS[input.action] : (input.content ?? '')
   let messageId: string | undefined
   if (detail) {
-    const message = blankMessage(sessionId, (detail.messages.at(-1)?.seq ?? 0) + 1, content, input.depth === 'auto' ? 'rapido' : input.depth, input.action ?? null)
+    const shown = content || (photo ? ONLY_PHOTO : '')
+    const message = blankMessage(sessionId, (detail.messages.at(-1)?.seq ?? 0) + 1, shown, input.depth === 'auto' ? 'rapido' : input.depth, input.action ?? null, photo)
     detail.messages.push(message)
     messageId = message.id
   }
@@ -335,21 +408,25 @@ export function sendMessage(sessionId: string, input: { content?: string; action
     sessionId,
     `/api/sessions/${sessionId}/messages`,
     input.action ? { action: input.action, depth: input.depth } : { content, depth: input.depth },
-    { messageId, draft: input.action ? undefined : content },
+    { messageId, draft: input.action ? undefined : content, photo },
   )
 }
 
 const uploads = new Map<string, AbortController>()
 
 /** Um áudio vira mensagem em dois passos: primeiro é transcrito, depois segue como qualquer outra. */
-export async function sendClip(sessionId: string, clip: Clip, depth: DepthChoice) {
+export async function sendClip(sessionId: string, clip: Clip, depth: DepthChoice, photo: Photo | null = null) {
   const detail = store.details[sessionId]
-  if (!detail || isBusy(sessionId)) {
+  const giveBack = () => {
     store.clips[sessionId] = clip
+    if (photo) store.photos[sessionId] = photo
+  }
+  if (!detail || isBusy(sessionId)) {
+    giveBack()
     return
   }
   delete store.clips[sessionId]
-  const message = blankMessage(sessionId, (detail.messages.at(-1)?.seq ?? 0) + 1, clip.uploaded?.text ?? '', depth === 'auto' ? 'rapido' : depth, null)
+  const message = blankMessage(sessionId, (detail.messages.at(-1)?.seq ?? 0) + 1, clip.uploaded?.text ?? '', depth === 'auto' ? 'rapido' : depth, null, photo)
   message.audio = { durationMs: clip.durationMs, peaks: clip.peaks }
   rememberAudio(message.id, clip.url)
   detail.messages.push(message)
@@ -366,7 +443,7 @@ export async function sendClip(sessionId: string, clip: Clip, depth: DepthChoice
     } catch (error) {
       // Nada se perde: o áudio volta para a caixa, pronto para tentar de novo.
       removeMessage(sessionId, message.id)
-      store.clips[sessionId] = clip
+      giveBack()
       if (!ctrl.signal.aborted) toast(errorText(error), 'erro')
       return
     } finally {
@@ -374,7 +451,7 @@ export async function sendClip(sessionId: string, clip: Clip, depth: DepthChoice
       delete store.sending[sessionId]
     }
   }
-  await runReply(sessionId, `/api/sessions/${sessionId}/messages`, { audio: clip.uploaded.id, depth }, { messageId: message.id, clip })
+  await runReply(sessionId, `/api/sessions/${sessionId}/messages`, { audio: clip.uploaded.id, depth }, { messageId: message.id, clip, photo })
 }
 
 export function regenerate(sessionId: string, depth: DepthChoice) {
@@ -415,16 +492,7 @@ export function dismissStreamError(sessionId: string) {
 export async function concludeSession(sessionId: string): Promise<boolean> {
   const current = store.streams[sessionId]
   if (current && !current.error) return false
-  store.streams[sessionId] = {
-    kind: 'conclude',
-    assistantSeq: null,
-    thinking: '',
-    content: '',
-    status: 'Preparando',
-    notice: null,
-    startedAt: Date.now(),
-    error: null,
-  }
+  store.streams[sessionId] = newStream('conclude')
   const live = store.streams[sessionId] as StreamState
   let done = false
   try {
@@ -499,9 +567,20 @@ export async function deleteProfileItem(id: string) {
   if (store.profile) store.profile.items = store.profile.items.filter((i) => i.id !== id)
 }
 
+// Lembretes
+
+export async function loadReminders() {
+  store.reminders = await api.get<ReminderList>('/api/lembretes')
+  store.remindersLoaded = true
+}
+
+/** O que já chegou na hora e espera uma resposta, na mesma ordem do cartão perto do relógio. */
+export const waitingReminders = computed(() => inFront(store.reminders.open, new Date()))
+
 // Ajustes
 
-export async function saveSettings(patch: Partial<Pick<Settings, 'model' | 'numCtx' | 'userName' | 'assistantName' | 'setupDone' | 'voice'>>) {
+type Editable = 'model' | 'numCtx' | 'userName' | 'assistantName' | 'setupDone' | 'voice' | 'hands' | 'camera' | 'speakReminders'
+export async function saveSettings(patch: Partial<Pick<Settings, Editable>> & { companion?: Partial<Settings['companion']> }) {
   const settings = await api.patch<Settings>('/api/settings', patch)
   if (store.status) store.status.settings = settings
   if (store.profile) store.profile.userName = settings.userName
@@ -517,6 +596,13 @@ let sessionsTimer: ReturnType<typeof setTimeout> | null = null
 function reloadSessionsSoon() {
   if (sessionsTimer) clearTimeout(sessionsTimer)
   sessionsTimer = setTimeout(() => void loadSessions().catch(() => {}), 300)
+}
+
+let statusTimer: ReturnType<typeof setTimeout> | null = null
+
+function reloadStatusSoon() {
+  if (statusTimer) clearTimeout(statusTimer)
+  statusTimer = setTimeout(() => void loadStatus().catch(() => {}), 150)
 }
 
 function handle(event: ServerEvent) {
@@ -559,6 +645,22 @@ function handle(event: ServerEvent) {
       if (store.status) store.status.pendingProfile = event.pending
       if (store.profile) void loadProfile().catch(() => {})
       break
+    case 'confirm':
+      dropConfirm(event.request.id)
+      store.status?.confirmations.push(event.request)
+      break
+    case 'confirm-done':
+      dropConfirm(event.id)
+      break
+    case 'status':
+      reloadStatusSoon()
+      break
+    case 'reminders':
+      void loadReminders().catch(() => {})
+      break
+    case 'go':
+      ui.goTo = event.path
+      break
     case 'restored':
       window.location.reload()
       break
@@ -566,7 +668,7 @@ function handle(event: ServerEvent) {
 }
 
 async function resync() {
-  await Promise.allSettled([loadStatus(), loadProjects(), loadSessions(), ...Object.keys(store.details).map((id) => loadSession(id))])
+  await Promise.allSettled([loadStatus(), loadProjects(), loadSessions(), loadReminders(), ...Object.keys(store.details).map((id) => loadSession(id))])
 }
 
 export function connectEvents() {
@@ -601,13 +703,13 @@ export function preferredDepth(): DepthChoice {
 const READ_AHEAD_EVERY_MS = 20_000
 let lastReadAhead = { key: '', at: 0 }
 
-/** A pessoa vai escrever: o modelo já lê a conversa, e a resposta começa bem antes. */
-export function readAhead(sessionId: string | null, projectId: string | null = null) {
+/** A pessoa vai escrever: o modelo já lê a conversa, e a foto que ela escolheu, e a resposta começa bem antes. */
+export function readAhead(sessionId: string | null, projectId: string | null = null, imageId: string | null = null) {
   if (!canChat() || store.inCall || (sessionId && isBusy(sessionId))) return
-  const key = `${sessionId}/${projectId}`
+  const key = `${sessionId}/${projectId}/${imageId}`
   if (lastReadAhead.key === key && Date.now() - lastReadAhead.at < READ_AHEAD_EVERY_MS) return
   lastReadAhead = { key, at: Date.now() }
-  void api.post('/api/aquecer', { sessao: sessionId, projeto: projectId }).catch(() => {})
+  void api.post('/api/aquecer', { sessao: sessionId, projeto: projectId, imagem: imageId }).catch(() => {})
 }
 
 /** Como o assistente se chama: escolhido no primeiro uso e em Ajustes. */

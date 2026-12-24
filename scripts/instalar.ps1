@@ -1,10 +1,10 @@
 ﻿# Instala o JARVIS neste computador e baixa tudo o que ele precisa.
 # O JARVIS.cmd chama este script sozinho na primeira vez e depois de cada atualização
 # do código. Também dá para rodar direto.
-#   1. pergunta se o JARVIS vai para a área de trabalho, para a barra de tarefas ou para as duas
+#   1. pergunta se o JARVIS vai para a área de trabalho, para a barra de tarefas e se liga junto com o Windows
 #   2. instala pelo winget o que faltar: Bun, Ollama e uv (o uv instala a voz)
 #   3. liga no Ollama o flash attention e o cache de contexto em 8 bits (vale para todo o Ollama)
-#   4. instala as dependências e monta a interface
+#   4. instala as dependências, monta a interface e o programa que fica na bandeja
 #   5. instala a voz: programas, voz sintetizada e reconhecimento de fala (baixa cerca de 1,2 GB)
 # Opções: -SemVoz pula a voz; -SemAtalho não pergunta nem cria atalhos; -ManterOllama não mexe
 # nas variáveis do Ollama. As variáveis JARVIS_SEM_VOZ, JARVIS_SEM_ATALHO e JARVIS_MANTER_OLLAMA
@@ -62,6 +62,9 @@ function Read-SimNao([string]$pergunta, [bool]$padrao) {
 # 1. Onde pôr o JARVIS. Vem antes de tudo, para o resto seguir sem precisar de ninguém.
 # Depois de uma atualização não pergunta de novo; rodando o instalador direto, pergunta.
 $escolhas = Read-Escolhas $dados
+# Fica vazio quando não é para mexer no que já está.
+$ligarComWindows = $null
+$perguntaInicio = 'Ligar junto com o Windows, para ele estar sempre à mão?'
 # Quem pediu para não mexer no Ollama não é surpreendido por uma atualização.
 if ($DoLancador -and $escolhas -and $escolhas.manterOllama) { $ManterOllama = $true }
 if ($SemAtalho) {
@@ -71,10 +74,18 @@ if ($SemAtalho) {
   foreach ($lugar in 'AreaDeTrabalho', 'MenuIniciar') {
     if (Test-AtalhoJarvis $lugar) { New-AtalhoJarvis $lugar $raiz }
   }
+  # Quem instalou antes de o JARVIS ficar na bandeja responde só a pergunta nova.
+  if (-not [Console]::IsInputRedirected -and $null -eq $escolhas.ligarComWindows) {
+    Write-Passo 'O JARVIS agora pode ficar ligado em segundo plano. Aperte Enter para aceitar a letra maiúscula.'
+    $ligarComWindows = Read-SimNao $perguntaInicio $true
+    $escolhas | Add-Member -NotePropertyName ligarComWindows -NotePropertyValue $ligarComWindows -Force
+    Save-Escolhas $dados $escolhas
+  }
 } else {
   Write-Passo 'Onde você quer o JARVIS? Aperte Enter para aceitar a letra maiúscula.'
   $naArea = Read-SimNao 'Colocar na área de trabalho?' (-not $escolhas -or $escolhas.areaDeTrabalho)
   $naBarra = Read-SimNao 'Colocar na barra de tarefas?' (-not $escolhas -or $escolhas.barraDeTarefas)
+  $ligarComWindows = Read-SimNao $perguntaInicio (-not $escolhas -or $escolhas.ligarComWindows -ne $false)
   $avisarBarra = $false
   if ($naArea) {
     New-AtalhoJarvis 'AreaDeTrabalho' $raiz
@@ -103,6 +114,7 @@ if ($SemAtalho) {
       areaDeTrabalho = $naArea
       barraDeTarefas = $naBarra
       avisarBarra    = $avisarBarra
+      ligarComWindows = $ligarComWindows
       manterOllama   = [bool]$ManterOllama
     })
 }
@@ -176,6 +188,7 @@ if ($ManterOllama) {
 
 # 4. Dependências e interface
 Write-Passo 'Instalando as dependências e montando a interface'
+$estavaNaBandeja = Stop-ProgramaJarvis $raiz
 & (Join-Path $PSScriptRoot 'parar.ps1')
 Push-Location $raiz
 try {
@@ -185,6 +198,18 @@ try {
   if ($LASTEXITCODE -ne 0) { Stop-Instalacao 'A montagem da interface falhou. O erro está acima.' }
 } finally {
   Pop-Location
+}
+$programa = Get-ProgramaJarvis $raiz
+$montou = New-ProgramaJarvis $raiz
+if (Test-Path -LiteralPath $programa) {
+  if (-not $montou) { Write-Host 'Não consegui montar a versão nova do programa que fica na bandeja. A anterior continua valendo.' -ForegroundColor Yellow }
+  if ($null -ne $ligarComWindows) {
+    $resposta = if ($ligarComWindows) { 'sim' } else { 'nao' }
+    Start-Process -FilePath $programa -ArgumentList '--inicio-com-windows', $resposta -Wait
+  }
+} else {
+  Write-Host 'Não consegui montar o programa que fica na bandeja. O JARVIS abre assim mesmo, na janela.' -ForegroundColor Yellow
+  $estavaNaBandeja = $false
 }
 # A marca diz ao JARVIS.cmd que esta versão do código já está instalada.
 Set-Content -LiteralPath (Join-Path $raiz 'node_modules\.jarvis-instalacao') -Value (Get-AssinaturaInstalacao $raiz) -Encoding ASCII
@@ -204,6 +229,9 @@ if ($SemVoz) {
     Write-Host 'O resto do JARVIS funciona sem a voz. Dá para tentar de novo em Ajustes > Voz.' -ForegroundColor Yellow
   }
 }
+
+# Estava na bandeja antes de atualizar: volta para lá, sem abrir janela.
+if ($estavaNaBandeja) { Start-Process -FilePath $programa -ArgumentList '--segundo-plano' -WorkingDirectory $raiz }
 
 if ($DoLancador) {
   Write-Passo 'Pronto. Abrindo o JARVIS.'

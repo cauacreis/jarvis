@@ -23,7 +23,7 @@ export const SECURITY_HEADERS: Record<string, string> = {
   'referrer-policy': 'no-referrer',
   'cross-origin-opener-policy': 'same-origin',
   'cross-origin-resource-policy': 'same-origin',
-  'permissions-policy': 'microphone=(self), camera=(), geolocation=(), payment=(), usb=()',
+  'permissions-policy': 'microphone=(self), camera=(self), geolocation=(), payment=(), usb=()',
 }
 
 export interface Guard {

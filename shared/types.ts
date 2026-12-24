@@ -51,6 +51,8 @@ export interface Session {
   titleLocked: boolean
   status: SessionStatus
   phase: Phase
+  /** A conversa dos pedidos rápidos, feitos pelo nome, pelo atalho ou por escrito. Só existe uma. */
+  quick: boolean
   createdAt: string
   updatedAt: string
   messageCount: number
@@ -66,6 +68,19 @@ export interface MessageAudio {
 }
 /** Quantos trechos o desenho do som tem. */
 export const AUDIO_PEAKS = 56
+/** A foto de uma mensagem: o que a pessoa mostrou na câmera, ou uma imagem que ela mandou. */
+export interface MessageImage {
+  width: number
+  height: number
+  /** Veio da câmera, e não de um arquivo. */
+  camera: boolean
+}
+/** O lado maior das duas versões que o app guarda: uma para ver e outra para um computador lento ler. */
+export const IMAGE_SIDE = 1280
+export const IMAGE_SMALL_SIDE = 512
+/** A pergunta de quem manda a foto sem escrever nada. */
+export const ONLY_PHOTO = 'O que você vê nesta foto?'
+
 /** Formatos que o app guarda e toca. */
 export const AUDIO_MIMES = ['audio/webm', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/flac', 'audio/wav'] as const
 export type AudioMime = (typeof AUDIO_MIMES)[number]
@@ -88,9 +103,49 @@ export interface Message {
   via: MessageVia
   /** Mensagem enviada como áudio na conversa. */
   audio: MessageAudio | null
+  /** O que a pessoa mostrou nesta fala. */
+  image: MessageImage | null
+  /**
+   * O que ele fez no computador nesta resposta. Numa fala da pessoa, a lista vazia marca que
+   * ela era um pedido, e não parte da conversa. Nulo: nada disso.
+   */
+  actions: ActionRecord[] | null
   rating: -1 | 0 | 1
   correction: string | null
   createdAt: string
+}
+
+export const ACTION_STATES = ['fazendo', 'feito', 'falhou', 'recusado'] as const
+export type ActionState = (typeof ACTION_STATES)[number]
+
+/** Algo que ele fez, ou tentou fazer, no computador. */
+export interface ActionRecord {
+  id: string
+  /** "Abrir o Spotify". */
+  title: string
+  state: ActionState
+  /** O resultado em uma linha, ou por que não deu. */
+  detail: string
+  /** Trouxe texto que a pessoa não escreveu: um arquivo, uma página, uma janela. */
+  read: boolean
+}
+
+/** Um pedido feito e atendido sem modelo, como "abre o Spotify": não é assunto da conversa. */
+export const isOrder = (m: Pick<Message, 'actions' | 'model'>) => m.actions !== null && m.model === null
+
+/** O que só acontece com o sim da pessoa. */
+export interface ConfirmRequest {
+  id: string
+  sessionId: string
+  question: string
+  /** Os arquivos, o endereço ou o comando, do jeito que serão usados. */
+  details: string[]
+  /** O que está escrito no botão que aceita. */
+  yes: string
+  /** Não tem volta fácil. */
+  danger: boolean
+  /** Precisa ser lido antes: só vale com um clique, nunca por voz. */
+  click: boolean
 }
 
 export interface DossierItem {
@@ -192,8 +247,39 @@ export interface TuneResult {
   measuredAt: string
 }
 
+export const PROVIDER_IDS = ['openai', 'anthropic', 'google', 'xai', 'deepseek', 'mistral', 'groq', 'openrouter', 'outra'] as const
+export type ProviderId = (typeof PROVIDER_IDS)[number]
+
+/** Modelo de uma IA de fora: "@openai/nome". Usá-lo tira a conversa deste computador. */
+export const isOutside = (model: string | null): model is string => !!model?.startsWith('@')
+
+/** Uma IA de fora que dá para conectar com a chave da pessoa. */
+export interface OutsideProvider {
+  id: ProviderId
+  name: string
+  /** Onde criar a chave. */
+  keyUrl: string
+  connected: boolean
+  /** O fim da chave guardada, para a pessoa reconhecer qual é. A chave inteira nunca vai para a tela. */
+  keyEnd: string
+  /** Só na "outra": o endereço dela. */
+  address: string
+}
+
+export interface OutsideModel {
+  id: string
+  name: string
+  context: number | null
+  /** Sabe pedir ações no computador. */
+  tools: boolean
+}
+
 export interface Settings {
   model: string | null
+  /** O último modelo deste computador em uso: para onde voltar ao sair de uma IA de fora. */
+  localModel: string | null
+  /** Endereço da IA conectada pelo endereço. */
+  outsideAddress: string
   numCtx: number
   userName: string
   /** Como o assistente se chama na tela e nas conversas. */
@@ -201,8 +287,91 @@ export interface Settings {
   /** Último teste de velocidade dos modelos neste computador. */
   speed: SpeedReport | null
   voice: VoiceSettings
+  /** O que ele pode fazer no computador sem perguntar. */
+  hands: HandsMode
+  /** Ele abre a câmera quando a pessoa pede para olhar algo. */
+  camera: boolean
+  /** Na hora do lembrete, além do toque, ele fala. */
+  speakReminders: boolean
+  companion: CompanionSettings
   setupDone: boolean
   tuned: TuneResult | null
+}
+
+/** livre: pergunta só antes do que não tem volta. cuidado: pergunta antes de qualquer mudança. */
+export const HANDS_MODES = ['livre', 'cuidado', 'desligado'] as const
+export type HandsMode = (typeof HANDS_MODES)[number]
+
+export const SENSITIVITIES = ['baixa', 'normal', 'alta'] as const
+export type Sensitivity = (typeof SENSITIVITIES)[number]
+
+/** Como chamá-lo sem abrir a janela. */
+export interface CompanionSettings {
+  /** O microfone fica aberto, esperando o nome. */
+  answerByName: boolean
+  sensitivity: Sensitivity
+  /** "Ctrl+Alt+J". Vazio: sem atalho. */
+  hotkey: string
+}
+
+export interface CompanionStatus {
+  /** Falso: outro programa já usa esse atalho. */
+  hotkeyOk: boolean
+  startsWithWindows: boolean
+  /** O microfone está aberto agora, esperando o nome. */
+  listening: boolean
+  /** Por que o microfone não abre, se não abre. */
+  microphone: string | null
+}
+
+// Lembretes
+
+/** Um lembrete avisa uma vez; alarme e timer tocam até alguém parar. */
+export const REMINDER_KINDS = ['lembrete', 'alarme', 'timer'] as const
+export type ReminderKind = (typeof REMINDER_KINDS)[number]
+
+/** O que se repete. As horas são minutos desde a meia-noite, no relógio deste computador. */
+export type Repeat =
+  /** Dias da semana, de 0 (domingo) a 6. */
+  | { type: 'semana'; days: number[]; times: number[] }
+  | { type: 'mes'; day: number; times: number[] }
+  /** O mês vai de 0 a 11. */
+  | { type: 'ano'; month: number; day: number; times: number[] }
+  | { type: 'intervalo'; minutes: number }
+
+export interface Reminder {
+  id: string
+  kind: ReminderKind
+  /** Vazio: a pessoa só pediu para ser chamada. */
+  text: string
+  /** A vez marcada; no que se repete, a próxima. */
+  dueAt: string
+  /** Adiado: avisa aqui, e a vez marcada não muda. */
+  snoozedTo: string | null
+  repeat: Repeat | null
+  /** Quando avisou. Nulo: falta avisar, ou a pessoa já respondeu. */
+  rangAt: string | null
+  doneAt: string | null
+  /** A conversa em que foi pedido, quando ela é sobre uma ideia. */
+  sessionId: string | null
+  createdAt: string
+}
+
+/** O que ele entendeu de uma frase, antes de marcar. */
+export interface ReminderDraft {
+  kind: ReminderKind
+  text: string
+  /** Cada vez que ele vai avisar. Uma frase pode pedir mais de uma: "amanhã às 9 e às 15". */
+  at: string[]
+  repeat: Repeat | null
+  /** A pessoa não disse a hora, e ele escolheu. */
+  guessed: boolean
+  missing: 'quando' | 'hora' | 'passou' | null
+}
+
+export interface ReminderList {
+  open: Reminder[]
+  done: Reminder[]
 }
 
 export const CONTEXT_SIZES = [4096, 8192, 16384, 32768, 65536, 131072] as const
@@ -246,7 +415,11 @@ export type CallServerMessage =
   | { type: 'estado'; estado: CallState }
   | { type: 'pronto' }
   | { type: 'parcial'; texto: string }
+  /** A pessoa disse só o nome do assistente: quer a atenção dele, e não uma resposta. */
+  | { type: 'chamou' }
   | { type: 'chat'; event: ChatEvent }
+  /** Quer ver o que a câmera da tela mostra agora: a tela manda a foto e responde "imagem". */
+  | { type: 'olhar' }
   /** Uma frase vai começar a chegar, em vários pedaços de áudio, e depois acabou de chegar. */
   | { type: 'fala'; id: number; texto: string }
   | { type: 'fala-fim'; id: number }
@@ -264,6 +437,10 @@ export type CallClientMessage =
   | { type: 'tocando'; id: number }
   | { type: 'tocou'; id: number }
   | { type: 'interromper' }
+  /** A pessoa abriu ou fechou a câmera na ligação. */
+  | { type: 'camera'; on: boolean }
+  /** A foto pedida por "olhar", já enviada. Nula: não deu. */
+  | { type: 'imagem'; id: string | null }
   | { type: 'fim' }
 
 export interface VoiceStatus {
@@ -362,11 +539,23 @@ export interface InstalledModel {
 export interface StatusInfo {
   ollama: { up: boolean; version: string | null }
   settings: Settings
+  /** O nome da IA de fora em uso. Nulo: tudo fica neste computador. */
+  outside: string | null
   modelInstalled: boolean
   thinking: boolean
+  /** O modelo que vai olhar as fotos: o da conversa, se ele enxerga, ou outro instalado. Nulo: nenhum enxerga. */
+  eyes: string | null
+  /** O modelo a baixar quando nenhum daqui enxerga. */
+  eyesToGet: string | null
   pendingProfile: number
   /** A voz está instalada e a ligação pode ser usada. */
   voiceInstalled: boolean
+  /** O programa que age no Windows está instalado. */
+  handsReady: boolean
+  /** O ícone perto do relógio. Nulo: ele não está ligado. */
+  companion: CompanionStatus | null
+  /** Perguntas à espera de um sim ou de um não. */
+  confirmations: ConfirmRequest[]
 }
 
 export interface SessionDetail {
@@ -390,6 +579,10 @@ export type ChatEvent =
   | { type: 'start'; userMessage: Message | null; assistantSeq: number; notice: string | null }
   | { type: 'thinking'; text: string }
   | { type: 'content'; text: string }
+  /** Uma ação começou ou mudou de estado. */
+  | { type: 'action'; action: ActionRecord }
+  /** A foto que ele acabou de tirar entrou na fala da pessoa. */
+  | { type: 'image'; message: Message }
   | { type: 'ping' }
   | { type: 'done'; message: Message }
   | { type: 'stopped' }
@@ -410,7 +603,6 @@ export type PullEvent =
   | { type: 'done' }
   | { type: 'error'; message: string }
 
-/** Eventos do servidor para a interface (SSE em /api/events). */
 /** O áudio enviado, enquanto é transcrito (NDJSON). */
 export type AudioEvent =
   | { type: 'progress'; percent: number }
@@ -418,9 +610,14 @@ export type AudioEvent =
   | { type: 'error'; message: string }
   | { type: 'ping' }
 
+/** Eventos do servidor para a interface (SSE em /api/events). */
 export type ServerEvent =
   | { type: 'sessions' }
   | { type: 'projects' }
+  /** Um lembrete novo, um aviso na hora ou uma resposta. */
+  | { type: 'reminders' }
+  /** O cartão pediu para ver algo: a janela aberta vai até lá. */
+  | { type: 'go'; path: string }
   | { type: 'session'; session: Session }
   | { type: 'generating'; sessionId: string; on: boolean }
   | { type: 'message'; sessionId: string; message: Message }
@@ -428,6 +625,10 @@ export type ServerEvent =
   | { type: 'dossier'; sessionId: string; dossier: Dossier }
   | { type: 'dossier-status'; sessionId: string; state: 'atualizando' | 'pronto' | 'erro' }
   | { type: 'profile'; pending: number }
+  | { type: 'confirm'; request: ConfirmRequest }
+  | { type: 'confirm-done'; id: string }
+  /** Mudou algo que vem em /api/status: outra janela trocou o modelo, por exemplo. */
+  | { type: 'status' }
   | { type: 'restored' }
 
 export const LIMITS = {
@@ -439,9 +640,13 @@ export const LIMITS = {
   assistantName: 40,
   projectName: 80,
   projectNotes: 2000,
+  /** Um lembrete é uma linha: ela aparece no cartão e é falada. */
+  reminder: 200,
   /** Um áudio de 15 minutos dá umas 2.200 palavras: ainda cabe na memória do modelo pequeno. */
   audioSeconds: 15 * 60,
   audioBytes: 30 * 1024 * 1024,
+  /** Uma foto de 1280 de lado em JPEG fica bem abaixo disto. */
+  imageBytes: 3 * 1024 * 1024,
 } as const
 
 export const DEFAULT_ASSISTANT_NAME = 'JARVIS'
@@ -465,6 +670,10 @@ export interface ExportedMessage {
   durationMs: number | null
   interrupted: boolean
   via: MessageVia
+  /** Arquivos de antes das ações no computador não têm. */
+  actions?: ActionRecord[] | null
+  /** A foto vai na versão pequena, em base64. Arquivos de antes da câmera não têm. */
+  image?: (MessageImage & { written: string; data: string }) | null
   rating: Message['rating']
   correction: string | null
   createdAt: string

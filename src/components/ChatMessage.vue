@@ -14,11 +14,13 @@ import {
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-vue-next'
-import { LIMITS, type Message } from '@shared/types'
+import { isOrder, LIMITS, type Message } from '@shared/types'
 import { assistantName, rateMessage } from '@/store'
 import { seconds, time, toastError, ui } from '@/ui'
+import ActionList from './ActionList.vue'
 import AudioPlayer from './AudioPlayer.vue'
 import InlineEditor from './InlineEditor.vue'
+import MessagePhoto from './MessagePhoto.vue'
 import MarkdownText from './MarkdownText.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 
@@ -34,6 +36,8 @@ const emit = defineEmits<{ regenerate: []; edit: [content: string] }>()
 const ACTION_ICONS = { aprofundar: Microscope, caminhos: Signpost, atacar: Crosshair, onde: MapPin } as const
 
 const isUser = computed(() => props.message.role === 'user')
+/** Um pedido atendido na hora, sem modelo: não há resposta a avaliar nem a refazer. */
+const order = computed(() => isOrder(props.message))
 const copied = ref(false)
 const correcting = ref(false)
 const editing = ref(false)
@@ -46,7 +50,7 @@ const editLabel = computed(() => (props.message.audio ? 'Corrigir o texto e envi
 
 const meta = computed(() => {
   const parts: string[] = []
-  if (props.message.model) parts.push(props.message.model)
+  if (props.message.model) parts.push(props.message.model.replace(/^@[^/]+\//, ''))
   if (props.message.durationMs) parts.push(seconds(props.message.durationMs))
   return parts.join(' · ')
 })
@@ -125,6 +129,7 @@ function saveEdit(text: string) {
     </header>
 
     <template v-if="isUser">
+      <MessagePhoto v-if="message.image" class="mb-3" :message-id="message.id" :image="message.image" />
       <AudioPlayer v-if="message.audio" class="mb-2.5" :message-id="message.id" :duration-ms="message.audio.durationMs" :peaks="message.audio.peaks" />
       <p v-if="listening !== undefined" class="flex items-baseline gap-2 text-[14px] text-fg-3" role="status">
         {{ assistantName }} está ouvindo
@@ -152,6 +157,7 @@ function saveEdit(text: string) {
 
     <template v-else>
       <ThinkingBlock v-if="message.thinking" :text="message.thinking" />
+      <ActionList v-if="message.actions?.length" :actions="message.actions" :said="message.content" />
       <MarkdownText :text="message.content" />
       <p v-if="message.interrupted" class="mt-2 text-[13px] text-fg-3">
         {{ message.via === 'voz' ? 'Fala interrompida na ligação.' : 'Resposta interrompida antes do fim.' }}
@@ -180,13 +186,14 @@ function saveEdit(text: string) {
 
       <div
         class="mt-2 flex h-7 items-center gap-0.5"
-        :class="canRegenerate ? '' : 'opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100'"
+        :class="canRegenerate && !order ? '' : 'opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100'"
       >
         <button type="button" class="btn btn-quiet btn-icon-sm" :aria-label="copied ? 'Copiado' : 'Copiar'" :title="copied ? 'Copiado' : 'Copiar'" @click="copy">
           <Check v-if="copied" :size="16" :stroke-width="1.5" />
           <Copy v-else :size="16" :stroke-width="1.5" />
         </button>
         <button
+          v-if="!order"
           type="button"
           class="btn btn-quiet btn-icon-sm"
           :class="message.rating === 1 ? 'text-accent-ink hover:text-accent-ink' : ''"
@@ -198,6 +205,7 @@ function saveEdit(text: string) {
           <ThumbsUp :size="16" :stroke-width="1.5" />
         </button>
         <button
+          v-if="!order"
           type="button"
           class="btn btn-quiet btn-icon-sm"
           :class="message.rating === -1 ? 'text-accent-ink hover:text-accent-ink' : ''"
@@ -209,7 +217,7 @@ function saveEdit(text: string) {
           <ThumbsDown :size="16" :stroke-width="1.5" />
         </button>
         <button
-          v-if="!correcting"
+          v-if="!correcting && !order"
           type="button"
           class="btn btn-quiet btn-icon-sm"
           aria-label="Escrever como deveria ter sido"
@@ -219,7 +227,7 @@ function saveEdit(text: string) {
           <PenLine :size="16" :stroke-width="1.5" />
         </button>
         <button
-          v-if="canRegenerate"
+          v-if="canRegenerate && !order"
           type="button"
           class="btn btn-quiet btn-xs"
           title="Gerar outra resposta"

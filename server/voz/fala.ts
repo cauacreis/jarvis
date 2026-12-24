@@ -1,7 +1,9 @@
+import { inWords } from './numeros'
+
 // O texto da resposta vira fala: sai o que não se fala (Markdown, links, emojis) e
 // o fluxo é cortado em frases, para a voz começar antes de a resposta terminar.
 
-/** Tira do texto o que não faz sentido em voz alta. */
+/** Tira do texto o que não faz sentido em voz alta. Os números ficam como estão: só `inWords`, na hora de falar, os escreve por extenso. */
 export function speakable(text: string): string {
   return text
     .replace(/```[\s\S]*?```/g, ' ')
@@ -24,8 +26,6 @@ export function speakable(text: string): string {
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '')
     // "JARVIS" e "SEBRAE" são lidos como palavra; sigla sem vogal, como CNPJ, fica como está.
     .replace(/\p{Lu}{4,}/gu, (w) => (/[AEIOUÁÉÍÓÚÂÊÔÃÕ]/.test(w) ? w[0] + w.slice(1).toLowerCase() : w))
-    .replace(/R\$\s?(\d[\d.,]*)/g, '$1 reais')
-    .replace(/(\d)\s?%/g, '$1 por cento')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -133,9 +133,10 @@ const fold = (text: string) =>
  * um trecho do que ele acabou de falar.
  */
 export function looksLikeEcho(heard: string, spoken: string): boolean {
-  const words = fold(heard)
+  // Ele fala "vinte e dois" e a transcrição escreve "22".
+  const words = fold(inWords(heard))
   if (words.length < 3) return false
-  const said = fold(spoken)
+  const said = fold(inWords(spoken))
   if (!said.length) return false
   const joined = ` ${said.join(' ')} `
   if (joined.includes(` ${words.join(' ')} `)) return true
@@ -160,4 +161,37 @@ const BACKCHANNEL = new Set([
 /** Quem só acompanha ("uhum", "tá bom") não está pedindo a palavra. */
 export function isBackchannel(heard: string): boolean {
   return BACKCHANNEL.has(fold(heard).join(' '))
+}
+
+// Resposta a "posso apagar?". O sim precisa ser dito com todas as letras: "uhum" e "é" também
+// saem de barulho, e um sim errado não tem volta. Na dúvida, null: ele pergunta outra vez.
+const YES = new Set([
+  'sim', 'pode', 'claro', 'confirmo', 'confirma', 'confirmado', 'autorizo', 'positivo', 'isso', 'ok', 'okay', 'beleza', 'certo',
+  'certeza', 'ta', 'manda', 'faz', 'faca', 'vai', 'bora',
+])
+const NO = new Set([
+  'nao', 'nunca', 'nem', 'cancela', 'cancele', 'cancelar', 'cancelado', 'negativo', 'esquece', 'esqueca', 'deixar', 'desisto', 'desisti', 'parar', 'errado',
+])
+/** No meio da frase são outra coisa: "pode mandar para a Lixeira". */
+const NO_FIRST = new Set(['para', 'pare', 'deixa', 'espera', 'peraí', 'perai', 'calma'])
+/** "Sim, mas só o primeiro" não é um sim para tudo. */
+const EXCEPT = new Set(['mas', 'so', 'somente', 'apenas', 'menos', 'exceto', 'fora', 'tirando', 'antes', 'depois', 'qual', 'quais', 'que', 'quem', 'quanto', 'onde'])
+const ANSWER_WORDS = 7
+
+/** Só repete palavras da pergunta: é o microfone pegando a voz do assistente, ou a pessoa lendo a tela. */
+export function repeatsQuestion(heard: string, question: string): boolean {
+  const words = fold(inWords(heard))
+  const said = new Set(fold(inWords(question)))
+  return words.length > 1 && words.every((w) => said.has(w))
+}
+
+export function yesOrNo(heard: string): boolean | null {
+  const words = fold(heard)
+  const first = words[0]
+  if (!first || words.length > ANSWER_WORDS) return null
+  if (NO_FIRST.has(first) || words.some((w) => NO.has(w))) return false
+  if (words.some((w) => EXCEPT.has(w)) || heard.trim().endsWith('?')) return null
+  if (YES.has(first)) return true
+  // "Ah, sim", "Eu confirmo", "Com certeza", "Jarvis, pode"
+  return words.slice(1, 3).some((w) => w === 'sim' || w === 'pode' || w === 'confirmo' || w === 'certeza' || w === 'claro') || null
 }

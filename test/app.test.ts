@@ -170,7 +170,8 @@ describe('ajustes', () => {
     const result = await json<{ numCtx: number; onGpu: string }>('POST', '/api/setup/tune', { model: FAKE_MODEL })
     expect(result.numCtx).toBeGreaterThan(0)
     expect(['total', 'parcial', 'nenhum']).toContain(result.onGpu)
-  })
+    // Pergunta ao Windows quais são as peças: com o PC ocupado, demora.
+  }, 20_000)
 
   test('as peças do computador vêm completas', async () => {
     const hw = await json<HardwareInfo>('GET', '/api/hardware')
@@ -179,10 +180,16 @@ describe('ajustes', () => {
     expect(hw.freeRamGb).toBeGreaterThanOrEqual(0)
     expect(Array.isArray(hw.gpus)).toBe(true)
     expect(hw.tier.model).toBeTruthy()
-  })
+  }, 20_000)
 
   test('o teste de velocidade mede os modelos instalados e guarda a recomendação', async () => {
+    const from = fake.calls.length
     const stream = await events(await request('POST', '/api/setup/speed', {}))
+    // A pergunta continua a conversa já lida: o Qwen3.5 só reaproveita a leitura assim.
+    const [warm = [], asked = []] = fake.calls.slice(from).flatMap((c) => (c.path === '/api/chat' ? [c.body?.messages as { role: string }[]] : []))
+    expect(warm.at(-1)?.role).toBe('assistant')
+    expect(asked.slice(0, warm.length)).toEqual(warm)
+    expect(asked).toHaveLength(warm.length + 1)
     expect(stream[0]).toMatchObject({ type: 'start', model: FAKE_MODEL, index: 0, total: 1 })
     const result = stream.find((e) => e.type === 'result') as unknown as { result: SpeedResult }
     expect(result.result.ok).toBe(true)
@@ -193,7 +200,8 @@ describe('ajustes', () => {
     expect(done.report.recommended).toBe(FAKE_MODEL)
     expect((await json<Settings>('GET', '/api/settings')).speed?.recommended).toBe(FAKE_MODEL)
     expect((await request('POST', '/api/setup/speed', { models: ['nao:existe'] })).status).toBe(400)
-  })
+    // Lê as peças do computador de verdade, e com ele ocupado isso passa de 5 s.
+  }, 20_000)
 
   test('ajustes da voz são conferidos', async () => {
     const saved = await json<Settings>('PATCH', '/api/settings', { voice: { voice: 'anna', speed: 1.15, mode: 'aperte' } })
@@ -672,5 +680,6 @@ describe('Ollama fora do ar', () => {
       fakeOllama.stop()
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+    // O Windows leva até 2 s para recusar cada conexão, e mais com o computador ocupado.
+  }, 15_000)
 })

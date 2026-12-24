@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronRight, FolderPlus, Plus, Search, SlidersHorizontal, SquarePen, UserRound } from 'lucide-vue-next'
-import { assistantName, moveSession, projectById, store } from '@/store'
+import { Bell, ChevronRight, FolderPlus, Plus, Search, SlidersHorizontal, SquarePen, UserRound, Zap } from 'lucide-vue-next'
+import { assistantName, isBusy, moveSession, openQuick, projectById, store, waitingReminders } from '@/store'
 import { SESSION_DRAG, toast, toastError, ui } from '@/ui'
 import SidebarSession from './SidebarSession.vue'
 
@@ -10,7 +10,16 @@ const route = useRoute()
 const router = useRouter()
 const showArchived = ref(false)
 
-const loose = computed(() => store.sessions.filter((s) => !s.projectId || !projectById(s.projectId)))
+const loose = computed(() => store.sessions.filter((s) => !s.quick && (!s.projectId || !projectById(s.projectId))))
+const quick = computed(() => store.sessions.find((s) => s.quick) ?? null)
+
+async function goQuick() {
+  try {
+    void router.push(`/s/${quick.value?.id ?? (await openQuick())}`)
+  } catch (error) {
+    toastError(error)
+  }
+}
 const groups = computed(() => [
   { key: 'ativa', label: 'Em andamento', items: loose.value.filter((s) => s.status === 'ativa') },
   { key: 'concluida', label: 'Encerradas', items: loose.value.filter((s) => s.status === 'concluida') },
@@ -86,6 +95,8 @@ async function onDrop(event: DragEvent, target: string | null) {
 }
 const archived = computed(() => store.sessions.filter((s) => s.status === 'arquivada'))
 const pending = computed(() => store.status?.pendingProfile ?? 0)
+const waiting = computed(() => waitingReminders.value.length)
+const marked = computed(() => store.reminders.open.length)
 
 function rowClass(active: boolean) {
   return active ? 'bg-raised text-fg shadow-top' : 'text-fg-2 hover:bg-fg/5 hover:text-fg'
@@ -119,8 +130,33 @@ function rowClass(active: boolean) {
       </button>
     </div>
 
-    <nav class="mt-1 min-h-0 flex-1 overflow-y-auto px-3 pb-4" aria-label="Sessões">
-      <p v-if="store.sessionsLoaded && !store.sessions.length" class="px-2 pt-6 text-[13px] leading-5 text-fg-3">
+    <div class="flex flex-col gap-0.5 px-3 pt-3">
+      <button
+        type="button"
+        class="flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[14px] transition-colors"
+        :class="rowClass(!!quick && route.path === `/s/${quick.id}`)"
+        :aria-current="quick && route.path === `/s/${quick.id}` ? 'page' : undefined"
+        title="Pedidos para o computador, como abrir um programa ou achar um arquivo"
+        @click="goQuick"
+      >
+        <Zap :size="16" :stroke-width="1.5" class="shrink-0 text-fg-3" />
+        <span class="flex-1">Pedidos rápidos</span>
+        <span v-if="quick && isBusy(quick.id)" class="ponto-vivo size-1.5 shrink-0 rounded-full bg-accent" role="img" aria-label="Respondendo" />
+      </button>
+      <RouterLink
+        to="/lembretes"
+        class="flex h-9 items-center gap-2.5 rounded-lg px-2 text-[14px] transition-colors"
+        :class="rowClass(route.path === '/lembretes')"
+      >
+        <Bell :size="16" :stroke-width="1.5" class="shrink-0 text-fg-3" />
+        <span class="flex-1">Lembretes</span>
+        <span v-if="waiting" class="meta text-accent-ink" :title="`${waiting} ${waiting === 1 ? 'espera' : 'esperam'} você`">{{ waiting }}</span>
+        <span v-else-if="marked" class="meta" :title="`${marked} ${marked === 1 ? 'marcado' : 'marcados'}`">{{ marked }}</span>
+      </RouterLink>
+    </div>
+
+    <nav class="min-h-0 flex-1 overflow-y-auto px-3 pb-4" aria-label="Sessões">
+      <p v-if="store.sessionsLoaded && !store.sessions.some((s) => !s.quick)" class="px-2 pt-6 text-[13px] leading-5 text-fg-3">
         Suas sessões aparecem aqui.
       </p>
 

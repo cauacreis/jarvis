@@ -76,7 +76,7 @@ function stepClass(step: number) {
       <p class="text-[15px] font-medium">{{ assistantName }}</p>
       <h1 class="mt-10 text-[28px] leading-9">Preparar {{ assistantName }} neste computador</h1>
       <p class="mt-3 text-[15px] leading-6 text-fg-2">
-        Três passos. O modelo roda aqui, as conversas ficam aqui, e nada vai para a internet.
+        Três passos. O modelo roda aqui, as conversas ficam aqui, e nada do que você escreve vai para a internet.
       </p>
 
       <ol class="mt-10">

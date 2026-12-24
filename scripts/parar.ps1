@@ -1,5 +1,12 @@
-﻿# Desliga o servidor do JARVIS. O Ollama continua rodando.
+﻿# Desliga o JARVIS: o programa da bandeja e o servidor. O Ollama continua rodando.
 # Use antes de atualizar o código; o instalador já chama este script.
+#   -SoServidor  deixa o programa da bandeja aberto; é ele que usa, ao sair
+param([switch]$SoServidor)
+
+$raiz = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'comum.ps1')
+# Primeiro o programa: aberto, ele religaria o servidor em seguida.
+if (-not $SoServidor -and (Stop-ProgramaJarvis $raiz)) { Write-Host 'Programa da bandeja fechado.' }
 
 $porta = if ($env:JARVIS_PORT) { [int]$env:JARVIS_PORT } else { 7700 }
 $donos = Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue |

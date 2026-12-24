@@ -1,5 +1,5 @@
 import type { Depth, GpuInfo, TierInfo } from '../../shared/types'
-import type { ModelDetails } from './ollama'
+import type { ModelDetails } from './modelo'
 
 // A tabela de placas é o único lugar com nomes de modelo (fora dos Ajustes).
 // Fonte e motivo de cada escolha: docs/desenho.md, seção 2.
@@ -59,7 +59,7 @@ export const TIERS: Tier[] = [
     label: 'Sem placa NVIDIA',
     minVramGb: 0,
     model: 'gemma4:e4b-it-q4_K_M',
-    alternatives: ['gemma4:e2b-it-q4_K_M', 'qwen3:1.7b'],
+    alternatives: ['gemma4:e2b-it-q4_K_M', 'qwen3.5:2b-q4_K_M', 'qwen3:1.7b'],
     numCtx: 8192,
     dense: true,
   },
@@ -78,8 +78,12 @@ export const QUALITY_ORDER = [
   'gemma4:12b-it-q4_K_M',
   'gemma4:e4b-it-q4_K_M',
   'gemma4:e2b-it-q4_K_M',
+  'qwen3.5:2b-q4_K_M',
   'qwen3:1.7b',
 ]
+
+/** O mais leve que enxerga bem: empresta os olhos quando o modelo da conversa só lê texto. */
+export const EYES = 'qwen3.5:2b-q4_K_M'
 
 /** Posição na ordem de qualidade; modelo fora da tabela fica no fim. */
 export function qualityRank(model: string): number {
@@ -93,7 +97,7 @@ export function pickTier(gpus: GpuInfo[], ramGb: number): TierInfo {
   const tier = TIERS.find((t) => vram >= t.minVramGb) ?? (TIERS.at(-1) as Tier)
   const { minVramGb: _min, ...info } = tier
   // Sem placa e com pouca memória, o modelo menor.
-  if (info.id === 'cpu' && ramGb < 12) return { ...info, model: 'gemma4:e2b-it-q4_K_M', alternatives: ['qwen3:1.7b'] }
+  if (info.id === 'cpu' && ramGb < 12) return { ...info, model: 'gemma4:e2b-it-q4_K_M', alternatives: ['qwen3.5:2b-q4_K_M', 'qwen3:1.7b'] }
   return info
 }
 
@@ -112,6 +116,9 @@ export function samplingFor(family: string | null, thinking: boolean): Record<st
   if (f.startsWith('gemma')) return { temperature: 1.0, top_p: 0.95, top_k: 64 }
   return { temperature: 0.7, top_p: 0.9 }
 }
+
+/** Para olhar uma foto: pouco sorteio, porque inventar o que não está nela é o pior erro. */
+export const LOOKING_SAMPLING = { temperature: 0.3, top_p: 0.9 }
 
 /** Extração de dossiê e perfil: previsível, sem criatividade. */
 export const EXTRACTION_SAMPLING = { temperature: 0.2, top_p: 0.9 }
@@ -136,4 +143,14 @@ export function thinkParam(details: ModelDetails, depth: Depth): boolean | strin
   }
   if (levels.length) return levels.at(-1)
   return true
+}
+
+/**
+ * O `think` de uma leitura antecipada. O Qwen 3.5 só retoma uma leitura de um ponto que fica 4
+ * tokens antes do fim do pedido. Com o pensamento ligado, o modelo da conversa termina 2 tokens
+ * antes, e esse ponto cai bem onde a próxima fala começa: sem isto, ele releria tudo.
+ * Nas outras famílias, ligar o pensamento muda o começo do pedido e perderia a leitura.
+ */
+export function warmThink(details: ModelDetails, think: boolean | string | undefined): boolean | string | undefined {
+  return think === false && (details.family ?? '').toLowerCase().startsWith('qwen') ? true : think
 }

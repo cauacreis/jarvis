@@ -7,12 +7,15 @@ import {
   emptyDossier,
   keepWhatPersonSaid,
   mergeDossier,
+  nameFromPhoto,
   normalize,
   normalizeDossierShape,
   parseExtraction,
 } from '../server/jarvis/dossier'
 
 const said = (seq: number, role: 'user' | 'assistant', content: string) => ({ seq, role, content })
+/** A pessoa mostrou uma foto junto com a fala. */
+const shown = (seq: number, content: string, written = '') => ({ ...said(seq, 'user', content), image: { id: 'f', camera: true, width: 1280, height: 720 }, written })
 
 function extraction(fields: Record<string, unknown> = {}) {
   return JSON.stringify({
@@ -181,6 +184,73 @@ test('destino inventado não entra; dito ou aceito pela pessoa, entra', () => {
   const accepted = [...opening, said(2, 'assistant', 'O destino é vinte encomendas por semana, sem sair da garagem?'), said(3, 'user', 'Isso mesmo.')]
   expect(kept('Vinte encomendas por semana na garagem', 3, accepted)).not.toBeNull()
   expect(kept('Vinte encomendas por semana na garagem', 1, accepted)).toBeNull()
+})
+
+test('o que o modelo pequeno escreve só para preencher não entra', () => {
+  const item = (...texts: string[]) => texts.map((texto) => ({ texto, fala: 1 }))
+  const texts = (items: { text: string }[]) => items.map((i) => i.text)
+  const result = parsed({
+    ideia: { texto: 'Pessoa: Quero abrir uma cafeteria', fala: 1 },
+    fatos: item('O usuário quer abrir uma cafeteria no centro.', 'Nada de empréstimo', 'Não há concorrentes no bairro', 'A pessoa que cuida do caixa é a irmã'),
+    premissas: item('Nenhuma', 'Não informado', 'Nenhum sócio'),
+    caminhos: ['Analisar', 'Pensar melhor', 'Delivery', 'Analisar o bairro por uma semana'].map((texto) => ({ texto, fala: 1, status: 'em-analise', motivo: '' })),
+    decisoes: item('Não decidir ainda.', 'Nada decidido ainda', 'Começar pela garagem'),
+    proximosPassos: item('JARVIS: Você quer abrir uma cafeteria com apenas 30 mil?', 'Perguntar ao usuário quem são os clientes', 'Perguntar o preço do ponto'),
+  })
+  expect(result.idea?.text).toBe('Quero abrir uma cafeteria')
+  expect(texts(result.facts)).toEqual(['Quer abrir uma cafeteria no centro.', 'Nada de empréstimo', 'Não há concorrentes no bairro', 'A pessoa que cuida do caixa é a irmã'])
+  expect(texts(result.assumptions)).toEqual(['Nenhum sócio'])
+  expect(texts(result.paths)).toEqual(['Delivery', 'Analisar o bairro por uma semana'])
+  expect(texts(result.decisions)).toEqual(['Começar pela garagem'])
+  expect(texts(result.nextSteps)).toEqual(['Perguntar o preço do ponto'])
+})
+
+test('num modelo pequeno, o destino só vale depois que a pessoa fala dele', () => {
+  const small = { small: true, known: false }
+  const read = (messages: ReturnType<typeof said>[], doubt = small) => {
+    const { destination, phase } = keepWhatPersonSaid(parsed({ etapa: 'contexto', destino: { texto: 'Uma cafeteria funcional e rentável no centro', fala: 1 } }), messages, doubt)
+    return [destination?.text ?? null, phase]
+  }
+  const idea = said(1, 'user', 'Quero abrir uma cafeteria no centro da cidade, com uns 30 mil.')
+  const asks = said(2, 'assistant', 'Qual é o cenário final que você quer em 12 meses?')
+  // A ideia enfeitada não é destino, e a conversa não pula a pergunta.
+  expect(read([idea, said(2, 'assistant', 'Para quem é?')])).toEqual([null, 'destino'])
+  // Já perguntou, e a pessoa mudou de assunto ou não sabe: não insiste.
+  expect(read([idea, asks, said(3, 'user', 'E por onde eu começo?')])).toEqual([null, 'contexto'])
+  expect(read([idea, asks, said(3, 'user', 'Não sei ainda')])).toEqual([null, 'contexto'])
+  const kept = ['Uma cafeteria funcional e rentável no centro', 'contexto']
+  expect(read([idea, asks, said(3, 'user', 'Uma cafeteria que se pague sozinha')])).toEqual(kept)
+  expect(read([said(1, 'user', 'Quero abrir uma cafeteria no centro e faturar 20 mil por mês')])).toEqual(kept)
+  // Num modelo grande, e com um destino já anotado, vale o que ele leu.
+  expect(read([idea], { small: false, known: false })).toEqual(kept)
+  expect(read([idea], { small: true, known: true })).toEqual(kept)
+})
+
+test('a descrição que o modelo fez da foto não vira fato dito pela pessoa', () => {
+  const facts = (texto: string, ...messages: ReturnType<typeof said>[]) => keepWhatPersonSaid(parsed({ fatos: [{ texto, fala: 1 }] }), messages).facts.length
+  expect(facts('Produto: quatro maçãs vermelhas', shown(1, 'dá pra vender na cafeteria?'))).toBe(0)
+  expect(facts('Vai vender na cafeteria', shown(1, 'quero vender isso na cafeteria'))).toBe(1)
+  // O que está escrito nela foi a pessoa que mostrou.
+  expect(facts('Aluguel de R$ 2.500 por mês', shown(1, 'é esse o ponto, serve pra ideia?', 'ALUGA-SE\nR$ 2.500 por mês'))).toBe(1)
+})
+
+test('uma conversa que começa por uma foto ganha o nome do que ele viu', () => {
+  for (const [answer, name] of [
+    ['É uma guitarra elétrica estilizada, com corpo rosa e corda roxa.', 'Guitarra elétrica estilizada'],
+    ['São quatro maçãs vermelhas com caules verdes sobre um fundo bege.', 'Quatro maçãs vermelhas'],
+    ['Olá, Cauã! Essa foto mostra três caixas coloridas. A vermelha é a maior.', 'Três caixas coloridas'],
+    ['É um aviso de erro do Windows dizendo que não conseguiu instalar.', 'Aviso de erro do Windows'],
+    ['Está escrito:\n\n> Windows Update  \n> Não foi possível instalar', 'Windows Update'],
+    ['Dipirona monoidratada, 500 mg por comprimido.', 'Dipirona monoidratada'],
+    ['Olha! É uma bicicleta infantil vermelha com rodas de apoio.', 'Bicicleta infantil vermelha'],
+    ['Nossa, que legal! Olha só: é um filhote de golden.', 'Filhote de golden'],
+    ['Que legal! Um gato dormindo na janela.', 'Gato dormindo na janela'],
+    ['Olha pela câmera! É uma bicicleta infantil vermelha com rodas de apoio.', 'Bicicleta infantil vermelha'],
+    ['**Isso é** o painel de controle de uma máquina de lavar roupa bem antiga', 'Painel de controle de uma máquina de'],
+    ['Não consigo identificar o que é.', ''],
+    ['', ''],
+  ] as const)
+    expect(nameFromPhoto(answer)).toBe(name)
 })
 
 test('dossiê guardado com defeito é lido sem quebrar', () => {

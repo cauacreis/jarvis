@@ -5,17 +5,22 @@
 
 import { createHash } from 'node:crypto'
 import {
+  ACTION_STATES,
   CONVERSATIONS_FORMAT,
   CONVERSATIONS_VERSION,
   LIMITS,
   PHASES,
   QUICK_ACTIONS,
+  type ActionRecord,
   type ConversationsFile,
   type ExportedMessage,
   type ExportedSession,
   type ImportResult,
+  type Message,
+  type MessageImage,
 } from '../../shared/types'
 import { HttpError } from '../http'
+import { checkImage, MAX_SMALL } from '../imagem'
 import { normalizeDossierShape } from '../jarvis/dossier'
 import { foldForSearch, newId, type Repo, type SessionRow } from './repo'
 
@@ -30,10 +35,18 @@ const MAX_DOCUMENTS = 100
 const MAX_DOCUMENT = 1_000_000
 const MAX_DOSSIER = 2_000_000
 const MAX_MODEL = 200
+const MAX_ACTIONS = 100
+const MAX_WRITTEN = 5_000
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const COPY_SUFFIX = ' (importada)'
 
 // Exportar
+
+/** A foto viaja na versão pequena: a que o modelo lê aqui, e que deixa o arquivo leve. */
+function exportImage(repo: Repo, m: Message): ExportedMessage['image'] {
+  const seen = m.image && repo.imageToSee(m.id, true)
+  return seen ? { ...(m.image as MessageImage), written: seen.written, data: Buffer.from(seen.bytes).toString('base64') } : null
+}
 
 function exportSession(repo: Repo, s: SessionRow): ExportedSession {
   const { dossier, throughSeq } = repo.getDossier(s.id)
@@ -62,9 +75,11 @@ function exportSession(repo: Repo, s: SessionRow): ExportedSession {
       durationMs: m.durationMs,
       interrupted: m.interrupted,
       via: m.via,
+      actions: m.actions,
       rating: m.rating,
       correction: m.correction,
       createdAt: m.createdAt,
+      image: exportImage(repo, m),
     })),
     dossier,
     dossierThroughSeq: throughSeq,
@@ -110,6 +125,34 @@ function optionalText(value: unknown, max: number, where: string): string | null
   return value
 }
 
+function parseActions(raw: unknown, where: string): ActionRecord[] | null {
+  if (raw === null || raw === undefined) return null
+  if (!Array.isArray(raw) || raw.length > MAX_ACTIONS) throw defect(where)
+  return raw.map((a: unknown) => {
+    const title = isObject(a) ? optionalText(a.title, 300, where) : null
+    if (!isObject(a) || !title) throw defect(where)
+    const state = oneOf(a.state, ACTION_STATES)
+    return {
+      id: newId(),
+      title,
+      // O que ficou no meio do caminho não vai terminar aqui.
+      state: state && state !== 'fazendo' ? state : 'falhou',
+      detail: optionalText(a.detail, 2000, where) ?? '',
+      read: a.read === true,
+    }
+  })
+}
+
+/** O tamanho que vale é o da imagem que veio, e não o que o arquivo diz. */
+function parseImage(raw: unknown, where: string): ExportedMessage['image'] {
+  if (raw === undefined || raw === null) return null
+  if (!isObject(raw) || typeof raw.data !== 'string' || raw.data.length > MAX_SMALL * 1.4) throw defect(where)
+  const bytes = new Uint8Array(Buffer.from(raw.data, 'base64'))
+  const size = checkImage(bytes, bytes)
+  if (!size) throw defect(where)
+  return { ...size, camera: raw.camera === true, written: optionalText(raw.written, MAX_WRITTEN, where) ?? '', data: raw.data }
+}
+
 function parseMessage(raw: unknown, where: string): ExportedMessage {
   if (!isObject(raw)) throw defect(where)
   const field = (name: string) => `${where}, campo ${name}`
@@ -134,9 +177,11 @@ function parseMessage(raw: unknown, where: string): ExportedMessage {
     durationMs: count(raw.durationMs),
     interrupted: raw.interrupted === true,
     via: oneOf(raw.via, ['texto', 'voz'] as const) ?? 'texto',
+    actions: parseActions(raw.actions, field('actions')),
     rating,
     correction: optionalText(raw.correction, LIMITS.message, field('correction')),
     createdAt,
+    image: role === 'user' ? parseImage(raw.image, field('image')) : null,
   }
 }
 

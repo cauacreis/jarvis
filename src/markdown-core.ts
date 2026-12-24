@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it'
 // links http, https e mailto. Uma imagem externa numa resposta poderia vazar a
 // conversa pelo endereço dela. A segunda camada (DOMPurify) fica em markdown.ts.
 
-const md = new MarkdownIt({ html: false, linkify: true, breaks: false, typographer: false })
+const md = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false })
 
 md.validateLink = (url) => /^(https?:|mailto:)/i.test(url.trim())
 

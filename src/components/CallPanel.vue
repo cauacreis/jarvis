@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { CircleStop, Mic, MicOff, PhoneOff } from 'lucide-vue-next'
-import { call, endCall, interrupt, meters, press, setMode, setMuted } from '@/call'
-import { assistantName } from '@/store'
+import { useRouter } from 'vue-router'
+import { Camera, CameraOff, CircleStop, Mic, MicOff, PhoneOff } from 'lucide-vue-next'
+import { call, endCall, interrupt, meters, press, setMode, setMuted, showCamera } from '@/call'
+import { CALL_CAMERA, camera } from '@/camera'
+import { assistantName, store } from '@/store'
+import { offerEyes } from '@/ui'
+import CameraPreview from './CameraPreview.vue'
 
 const canvas = ref<HTMLCanvasElement | null>(null)
 const now = ref(Date.now())
@@ -44,6 +48,7 @@ const hint = computed(() => {
     return 'Na primeira ligação depois de abrir o app, a voz leva alguns segundos para carregar.'
   }
   if (call.phase === 'falando') return call.mode === 'aperte' ? 'Segure o espaço para interromper.' : 'Fale por cima para interromper.'
+  if (cameraOn.value && camera.phase === 'aberta') return 'Mostre e pergunte. A foto é tirada quando você fala do que está mostrando.'
   return ''
 })
 
@@ -58,6 +63,15 @@ const elapsed = computed(() => {
   const s = Math.max(0, Math.floor((now.value - call.startedAt) / 1000))
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 })
+
+const router = useRouter()
+const cameraOn = computed(() => camera.key === CALL_CAMERA)
+const outsideSees = computed(() => !!store.status?.eyes?.startsWith('@'))
+
+async function toggleCamera() {
+  if (cameraOn.value || store.status?.eyes) void showCamera(!cameraOn.value)
+  else if (await offerEyes()) void router.push('/ajustes')
+}
 
 const canInterrupt = computed(() => call.phase === 'falando' || call.phase === 'pensando')
 
@@ -176,13 +190,24 @@ function releasePress() {
     <div class="flex items-center gap-2.5">
       <span class="size-2 shrink-0 rounded-full transition-colors" :class="dot" />
       <p class="min-w-0 truncate text-[14px] font-medium" aria-live="polite">{{ label }}</p>
-      <span class="meta ml-auto shrink-0 tabular-nums">{{ elapsed }}</span>
+      <span v-if="store.status?.outside" class="ml-auto shrink-0 text-[12px] text-accent-ink" :title="`A voz fica neste computador; o texto do que você diz${outsideSees ? ' e as fotos da câmera vão' : ' vai'} para fora.`">
+        Vai para a {{ store.status.outside }}
+      </span>
+      <span class="meta shrink-0 tabular-nums" :class="store.status?.outside ? '' : 'ml-auto'">{{ elapsed }}</span>
     </div>
 
-    <canvas ref="canvas" class="mt-3 block h-12 w-full" aria-hidden="true" />
-
-    <p v-if="call.partial" class="mt-2 line-clamp-2 text-[13px] leading-5 text-fg-2">{{ call.partial }}</p>
-    <p v-if="hint" class="mt-2 text-[13px] leading-5" :class="call.phase === 'erro' ? 'text-bad' : 'text-fg-3'">{{ hint }}</p>
+    <div class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+      <CameraPreview
+        v-if="cameraOn"
+        class="w-full shrink-0 outline-2 outline-offset-2 transition-[outline-color] sm:w-[240px]"
+        :class="call.looking ? 'outline-accent' : 'outline-transparent'"
+      />
+      <div class="min-w-0 flex-1">
+        <canvas ref="canvas" class="block h-12 w-full" aria-hidden="true" />
+        <p v-if="call.partial" class="mt-2 line-clamp-2 text-[13px] leading-5 text-fg-2">{{ call.partial }}</p>
+        <p v-if="hint" class="mt-2 text-[13px] leading-5" :class="call.phase === 'erro' ? 'text-bad' : 'text-fg-3'">{{ hint }}</p>
+      </div>
+    </div>
 
     <div class="mt-3 flex flex-wrap items-center gap-2">
       <button
@@ -208,6 +233,11 @@ function releasePress() {
         <MicOff v-if="call.muted" :size="16" :stroke-width="1.5" />
         <Mic v-else :size="16" :stroke-width="1.5" />
         {{ call.muted ? 'Ligar o microfone' : 'Silenciar' }}
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm" :aria-pressed="cameraOn" @click="toggleCamera">
+        <CameraOff v-if="cameraOn" :size="16" :stroke-width="1.5" />
+        <Camera v-else :size="16" :stroke-width="1.5" />
+        {{ cameraOn ? 'Fechar a câmera' : 'Mostrar na câmera' }}
       </button>
       <div class="flex h-8 items-center rounded-lg border hairline bg-raised p-0.5" role="radiogroup" aria-label="Como falar">
         <button
